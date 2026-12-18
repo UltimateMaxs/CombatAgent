@@ -12,6 +12,7 @@ using System.IO;
 using System.Linq;
 using System.Numerics;
 using System.Reflection;
+using System.Text.RegularExpressions;
 
 namespace CombatAgent.Features.Recording
 {
@@ -92,16 +93,42 @@ namespace CombatAgent.Features.Recording
         public void Stop()
         {
             if (!Active) return;
+            bool saved = false;
             try
             {
                 Write("stop", new { lines = _lines, seconds = _sw.Elapsed.TotalSeconds });
                 _w?.Flush();
                 _w?.Dispose();
+                saved = true;
             }
             catch { }
             _w = null;
             Active = false;
             DebugWindow.LogMsg($"[CombatAgent] Recording stopped ({_lines} lines): {_file}");
+            if (saved) DeleteOlder(_file);
+        }
+
+        // Only the last recording is kept. Runs after the new one is safely saved, and touches nothing
+        // but the recorder's own files (rec_<time>.jsonl and rec_<time>.profile.json).
+        private static readonly Regex RecordingFile = new(@"^rec_\d{8}_\d{6}\.(jsonl|profile\.json)$", RegexOptions.Compiled);
+
+        private static void DeleteOlder(string keep)
+        {
+            try
+            {
+                string stamp = Path.GetFileNameWithoutExtension(keep);
+                foreach (var file in Directory.GetFiles(Path.GetDirectoryName(keep), "rec_*"))
+                {
+                    string name = Path.GetFileName(file);
+                    if (!RecordingFile.IsMatch(name) || name.StartsWith(stamp + ".")) continue;
+                    try { File.Delete(file); }
+                    catch { }    // open in another program: goes with the next recording
+                }
+            }
+            catch (Exception ex)
+            {
+                DebugWindow.LogError($"[CombatAgent] Old recordings not deleted: {ex.Message}");
+            }
         }
 
         public void Dispose() => Stop();

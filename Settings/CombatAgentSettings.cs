@@ -23,9 +23,9 @@ public class CombatAgentSettings : ISettings
     public CombatSettings Combat { get; set; } = new();
     public MouseSettings Mouse { get; set; } = new();
     public RuleSettings Rules { get; set; } = new();
-    [Menu("Dodge", "Uses the danger zones EffectZones has learned: walks out of dangerous ground, steers the approach walk around it, and dodge rolls out of attacks about to land. Needs the EffectZones plugin with learning on. Only while the agent hotkey is held")]
+    [Menu("Dodge", "Uses the danger zones EffectZones has learned: one switch for bosses, one for everything else. Needs the EffectZones plugin with learning on. Only while the agent hotkey is held")]
     public DodgeSettings Dodge { get; set; } = new();
-    [Menu("Recording", "Session recorder for debugging rules. Bind a start and a stop key below, press start, fight, then press stop. Each recording writes two files to the Recordings folder next to the plugin DLL: rec_<time>.jsonl (every skill the character used plus every decision the rules made, with the targets and monster counts they saw) and rec_<time>.profile.json (a copy of the active profile at that moment). Use them to see why a rule did or did not fire. Recording runs even while the agent is idle, so manual play is captured too.")]
+    [Menu("Recording", "Session recorder for debugging rules. Bind a start and a stop key below, press start, fight, then press stop. Each recording writes two files to the Recordings folder next to the plugin DLL: rec_<time>.jsonl (every skill the character used plus every decision the rules made, with the targets and monster counts they saw) and rec_<time>.profile.json (a copy of the active profile at that moment). Only the last recording is kept: the older ones are deleted when a new one is stopped. Use them to see why a rule did or did not fire. Recording runs even while the agent is idle, so manual play is captured too.")]
     public RecordingSettings Recording { get; set; } = new();
 }
 
@@ -249,25 +249,38 @@ public class CombatSettings
 [Submenu(CollapsedByDefault = true)]
 public class DodgeSettings
 {
-    [Menu("Enable", "Master switch for everything below. Off = no walking out, no steering, no rolling")]
-    public ToggleNode Enable { get; set; } = new(true);
+    [Menu("Dodge Boss", "Boss fights: roll out of attacks about to land, walk out when a roll is not possible, leave dangerous ground and walk around it. Covers unique monsters and the area's bosses, and the effects that appear while one is near. Works from the first time if EffectZones > Learning > Treat Boss Attacks As Dangerous is on")]
+    public ToggleNode DodgeBoss { get; set; } = new(true);
 
-    [Menu("Walk Out Of Ground", "Standing in dangerous ground (pools, burning ground, landing spots learned as dangerous): walk out the shortest way before casting")]
-    public ToggleNode WalkOutOfGround { get; set; } = new(true);
+    [Menu("Dodge Rest", "Everything EffectZones has learned as dangerous that does not come from a boss: roll out of attacks about to land. Only hits worth it, only once in a while, and not for normal attacks in a crowd, near or ranged (see Fine Tuning), so a pack cannot keep you rolling")]
+    public ToggleNode DodgeRest { get; set; } = new(true);
 
-    [Menu("Steer Around Ground", "The approach walk turns up to 120 degrees to pass dangerous ground instead of walking into it")]
-    public ToggleNode SteerAroundGround { get; set; } = new(true);
+    [Menu("Fine Tuning", "Timing and distances. The defaults are fine for most characters")]
+    public DodgeTuningSettings Tuning { get; set; } = new();
+}
 
-    [Menu("Dodge Roll", "Roll out of an attack learned as dangerous that is about to land on you, if there is time (see Min/Max Lead). Uses the Sprint Key (the game's Dodge key)")]
-    public ToggleNode DodgeRoll { get; set; } = new(true);
+[Submenu(CollapsedByDefault = true)]
+public class DodgeTuningSettings
+{
+    [Menu("Rest: Walk Out Of Ground", "Dodge Rest also walks out of dangerous ground (pools, burning ground) before casting. Dodge Boss always does")]
+    public ToggleNode RestWalkOutOfGround { get; set; } = new(false);
 
-    [Menu("Only Big Hits And Bosses", "Roll only for attacks that hit hard (big-hit rule) or come from a boss; other dangerous attacks are walked out of or ignored")]
-    public ToggleNode OnlyBigHitsAndBosses { get; set; } = new(false);
+    [Menu("Rest: Steer Around Ground", "Dodge Rest also turns the approach walk up to 120 degrees to pass dangerous ground. Dodge Boss always does")]
+    public ToggleNode RestSteerAroundGround { get; set; } = new(false);
+
+    [Menu("Rest: Min Hit Size (%)", "Dodge Rest only rolls for attacks that usually take at least this much of your life + energy shield. 0 = all")]
+    public RangeNode<float> RestMinHitPercent { get; set; } = new(10f, 0f, 60f);
+
+    [Menu("Rest: Pause Between Rolls (ms)", "Dodge Rest waits this long after any roll before it rolls again, so you can fight in between. Dodge Boss only waits for Roll Cooldown")]
+    public RangeNode<int> RestRollPauseMs { get; set; } = new(4000, 300, 15000);
+
+    [Menu("Rest: Crowd Size", "With at least this many monsters close to you or attacking from range, Dodge Rest only rolls for big hits (EffectZones: Big Hit Percent): rolling out of one normal attack just ends in the next. 0 = off")]
+    public RangeNode<int> RestCrowdSize { get; set; } = new(4, 0, 20);
 
     [Menu("Min Lead (ms)", "Do not roll if the hit lands sooner than this: too late, the roll would only cost damage")]
     public RangeNode<int> MinLeadMs { get; set; } = new(200, 0, 1000);
 
-    [Menu("Max Lead (ms)", "Do not roll for hits further away than this yet (wait, the attack may still turn)")]
+    [Menu("Max Lead (ms)", "Do not react to hits further away than this yet (wait, the attack may still turn)")]
     public RangeNode<int> MaxLeadMs { get; set; } = new(1200, 300, 4000);
 
     [Menu("Roll Distance", "Grid units a dodge roll carries the character. Each dodge records how far it really went (dodge_result 'moved'), so this can be set from a recording")]

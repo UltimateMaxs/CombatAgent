@@ -708,7 +708,7 @@ namespace CombatAgent.Routines.Generic
             try
             {
                 took = _avoider.Tick(p => MoveCursor(p), (p, tol) => IsCursorAt(p, tol), SkillHandler,
-                    CombatAgent.Instance?.Recorder);
+                    CombatAgent.Instance?.Recorder, PlayerIsDodgeRolling);
             }
             catch (Exception ex)
             {

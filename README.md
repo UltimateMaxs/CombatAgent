@@ -93,10 +93,29 @@ just does not dodge.
 1. Put both plugins in `Plugins/Source` and enable both in the HUD.
 2. EffectZones: turn on **Enable Learning**. It has to see attacks before it knows them, so dodging gets better
    as you play. Boss attacks can count as dangerous from the start (**Treat Boss Attacks As Dangerous**).
-3. CombatAgent: turn on **Dodge > Enable** and set **Combat > Sprint Key** to the game's dodge key.
+3. CombatAgent: set **Combat > Sprint Key** to the game's dodge key and choose what to dodge under **Dodge**:
+   - **Dodge Boss**: boss fights. Rolls out of attacks, walks out when a roll is not possible, leaves dangerous
+     ground and walks around it. Works from the first time, before anything is learned.
+   - **Dodge Rest**: everything learned as dangerous that does not come from a boss. Rolls out of attacks; walking
+     out of ground and steering around it can be added under **Fine Tuning**. So that a pack cannot keep you
+     rolling, it skips small hits, waits between rolls and, against a crowd (near or ranged), only rolls for big hits.
 
 Dodging only works while the agent hotkey is held. When the plugins are linked, the HUD log shows
 "dodge: connected to EffectZones danger zones".
+
+How it dodges:
+
+| Danger | What it does |
+| --- | --- |
+| Strikes, projectiles | Rolls through them just before they land (the first part of a roll avoids them) |
+| Slams, explosions, mortars | Leaves the area before it lands |
+| Ring attacks (learned) | Rolls or walks into the safe middle |
+| Beams, breath, flurries | Boss: walks out and stays out until they end |
+| Bombs and beacons with a fuse | Leaves before they go off |
+| Orbs that chase you | Boss: walks away from slow ones; rolls away from faster ones just before they arrive |
+| Too fast, or the whole arena | Nothing: cannot be dodged |
+
+If the game ignores the dodge key (in the middle of a leap, stunned), it tries again until the attack has landed.
 
 ## How to write a rule
 
@@ -172,7 +191,7 @@ A rule is one JSON object, or one entry under Rules > Rule Groups in the HUD.
 | Around the target | `MonstersNearTarget(r)` (does not count the target), `AnyNearTargetHasBuff(b, r)` |
 | Cast history | `RecentlyCast(skill, ms)`, `RecentlyCastOn(skill, ms)` (same target only), `LastCast(skill)`, `CastsSince(skill, "A,B")` (casts of skill since the latest A or B) |
 | Objects | `NearbyObjectCount(path, r)`, `ObjectCountNearTarget(path, r)`, `ObjectNearObject(pathA, pathB, r)` (non-monster entities and friendly totems, matched by path fragment) |
-| Skill state | `SkillEquipped(n)`, `SkillCanUse(n)`, `SkillCharges(n)` (cooldown charges read from memory, less presses not yet registered; skills at 0 are never pressed), `TempRemainingUses(n)` (raw cooldown charges from memory with corrected offsets, 99 if the skill has none; stand-in for ExileApi's broken `RemainingUses`), `Glory(n)` (current Glory read from memory, -1 if unreadable), `SkillStage(n)`, `SkillUses(n)`, `SkillReleasing(n, stage)`, `IsChannelling(action)`, `GroundSlotsFree(n)`, `SkillStat(n, stat)` |
+| Skill state | `SkillEquipped(n)`, `SkillCanUse(n)`, `SkillCharges(n)` (cooldown charges read from memory, less presses not yet registered; skills at 0 are never pressed), `TempRemainingUses(n)` (raw cooldown charges from memory with corrected offsets, 99 if the skill has none; stand-in for ExileApi's broken `RemainingUses`), `DangerSoon(ms)` (an attack worth dodging lands on you or the target within that time), `Glory(n)` (current Glory read from memory, -1 if unreadable), `SkillStage(n)`, `SkillUses(n)`, `SkillReleasing(n, stage)`, `IsChannelling(action)`, `GroundSlotsFree(n)`, `SkillStat(n, stat)` |
 | Settings | `ComboRange` |
 
 `HANDOFF_ProfileAuthoring.md` has the full list, the evaluator order and measured skill timings.
@@ -201,3 +220,6 @@ Bind a start and a stop key under Recording. Each recording writes two files to 
 to the plugin DLL: `rec_<time>.jsonl` (the skills the character used and the decisions the rules made, with
 the targets and monster counts they saw) and `rec_<time>.profile.json` (a copy of the active profile at that
 moment). Recording also runs while the agent is idle, so manual play is captured. Recordings are git-ignored.
+
+Only the last recording is kept: stopping a new one deletes the older files. Copy a recording somewhere else
+to keep it.

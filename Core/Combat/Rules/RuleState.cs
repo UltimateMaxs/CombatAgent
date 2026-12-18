@@ -780,6 +780,18 @@ namespace CombatAgent.Core.Combat.Rules
             return n == int.MaxValue ? 99 : n;
         }
 
+        // True if an attack worth dodging (Settings > Dodge) lands on the player or the target within this many
+        // ms. For skills that cannot be cancelled by a dodge roll, such as leaps:  !DangerSoon(900)
+        public bool DangerSoon(int withinMs)
+        {
+            var avoider = global::CombatAgent.Features.Dodge.DangerAvoider.Current;
+            if (avoider == null || _ctx.Player == null) return false;
+            var at = Target;
+            return at == null
+                ? avoider.LandsSoon(withinMs, _ctx.Player.GridPos)
+                : avoider.LandsSoon(withinMs, _ctx.Player.GridPos, at.GridPos);
+        }
+
         // Current Glory of a skill, read from memory. -1 when it cannot be read (skill not socketed, or
         // the game was patched), so a rule can fall back to an estimate:
         //   Glory("SandblastPlayer") >= 100
