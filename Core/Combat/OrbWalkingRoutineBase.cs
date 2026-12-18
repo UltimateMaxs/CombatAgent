@@ -77,6 +77,13 @@ namespace CombatAgent.Core.Combat
                     }
                 }
 
+                // Something more urgent than fighting or walking (dodging) took this tick.
+                if (PreTick())
+                {
+                    StateCoordinator.SetState(RoutineState.Active);
+                    return;
+                }
+
                 if (_inCombat && CurrentTarget != null)
                 {
                     StateCoordinator.SetState(RoutineState.Active);
@@ -97,6 +104,9 @@ namespace CombatAgent.Core.Combat
         }
 
         protected abstract EntityInfo GetTarget();
+
+        // Runs every active tick before combat or orbwalking. Return true to skip both this tick.
+        protected virtual bool PreTick() => false;
         protected abstract void ExecuteCombatTick();
 
         private void BeginCombat()
@@ -143,6 +153,8 @@ namespace CombatAgent.Core.Combat
             if (!_inCombat)
             {
                 SkillHandler.UseSkill(MOVE_SKILL_NAME, true);
+                // No target: sprint toward the cursor (only if Sprint is on).
+                SkillHandler.Sprint("no_target");
             }
         }
 

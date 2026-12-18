@@ -844,6 +844,43 @@ namespace CombatAgent.Core.Combat.Rules
 
         public bool Always => true;
 
+        // ---- The game's own reach and timing numbers for a skill (from its stats) ----
+        //
+        //   SkillMaxAttackDistance("PerforatePlayer")  how far the skill attacks from
+        //                                               (MainHandMaximumAttackDistance), 0 if none
+        //   SkillWeaponReach("PerforatePlayer")        weapon reach incl. melee range
+        //                                               (VirtualMainHandTotalAttackDistance)
+        //   SkillRadius("SandDiskPlayer")              area radius (ActiveSkillAreaOfEffectRadius)
+        //   SkillReach("PerforatePlayer")              first known of the three above, 0 if none
+        //   TargetInReach("PerforatePlayer", 5)        TargetDistance <= SkillReach + 5
+        //                                               (true when the reach is unknown)
+        //   SkillAttackMs("ChannelledSandScourPlayer") attack or cast time in ms, 0 if none
+        //
+        // All in grid units, the same as TargetDistance. Read live, so gear and passives count.
+        public double SkillMaxAttackDistance(string skillName) => SkillStat(skillName, "MainHandMaximumAttackDistance");
+        public double SkillWeaponReach(string skillName) => SkillStat(skillName, "VirtualMainHandTotalAttackDistance");
+        public double SkillRadius(string skillName) => SkillStat(skillName, "ActiveSkillAreaOfEffectRadius");
+
+        public double SkillReach(string skillName)
+        {
+            double r = SkillMaxAttackDistance(skillName);
+            if (r <= 0) r = SkillRadius(skillName);
+            if (r <= 0) r = SkillWeaponReach(skillName);
+            return r;
+        }
+
+        public bool TargetInReach(string skillName, double extra)
+        {
+            double reach = SkillReach(skillName);
+            return reach <= 0 || TargetDistance <= reach + extra;
+        }
+
+        public double SkillAttackMs(string skillName)
+        {
+            double ms = SkillStat(skillName, "AttackDurationMs");
+            return ms > 0 ? ms : SkillStat(skillName, "SpellCastDurationMs");
+        }
+
         // ---- Static helpers ----
 
         private static bool HasEntityBuff(Entity e, string buffName)

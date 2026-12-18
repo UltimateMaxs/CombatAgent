@@ -253,9 +253,72 @@ namespace CombatAgent.Core.Combat.Skills
             return _skills.TryGetValue(skillName, out var skill) ? skill : null;
         }
 
+        // A short tap of a raw key (dodge roll). The key is released by ProcessPendingInput.
+        public void TapKey(Keys key)
+        {
+            try { _keyHandler.SinglePress(key); }
+            catch (Exception ex) { DebugWindow.LogError($"[SkillHandler] Error tapping {key}: {ex.Message}"); }
+        }
+
         public void ReleaseAllSkills()
         {
+            NoteSprintEnd("keys_released");
             _keyHandler.ReleaseAll();
+        }
+
+        // ---- Sprint ----
+        //
+        // PoE2 sprints while the Dodge/Sprint key is held: a dodge roll first, then a sprint for as
+        // long as the key stays down. The key is held through the same KeyHandler as the skills, so
+        // every ReleaseAllSkills() (a skill press, combat start, the agent stopping) also ends it.
+        // A sprint is not restarted within SPRINT_RESTART_MS of the last one ending, so a target that
+        // flickers in and out does not turn into a string of dodge rolls.
+        private const long SPRINT_RESTART_MS = 600;
+        private Keys _sprintKeyDown = Keys.None;
+        private long _sprintEndedMs;
+        private string _sprintReason;
+
+        public bool IsSprinting => _sprintKeyDown != Keys.None && _keyHandler.IsKeyHeld(_sprintKeyDown);
+
+        // Holds the sprint key, unless Sprint is off, the key is unbound, it is already held, or the
+        // last sprint ended too recently. reason / dist only go into the recording.
+        public void Sprint(string reason, float dist = -1f)
+        {
+            var combat = CombatAgent.Instance?.Settings?.Combat;
+            if (combat == null || !combat.Sprint.Value) return;
+            Keys key = combat.SprintKey.Value;
+            if (key == Keys.None) return;
+            if (IsSprinting) return;
+            if (_sprintKeyDown != Keys.None) NoteSprintEnd("key_lost");
+            if (Environment.TickCount64 - _sprintEndedMs < SPRINT_RESTART_MS) return;
+
+            try
+            {
+                _keyHandler.Hold(key);
+                _sprintKeyDown = key;
+                _sprintReason = reason;
+                CombatAgent.Instance?.Recorder?.Event("sprint_start", new { reason, dist = MathF.Round(dist, 1) });
+            }
+            catch (Exception ex)
+            {
+                DebugWindow.LogError($"[SkillHandler] Error starting sprint: {ex.Message}");
+            }
+        }
+
+        // Lets go of the sprint key (if held) and records why.
+        public void StopSprint(string why)
+        {
+            if (_sprintKeyDown == Keys.None) return;
+            _keyHandler.Release(_sprintKeyDown);
+            NoteSprintEnd(why);
+        }
+
+        private void NoteSprintEnd(string why)
+        {
+            if (_sprintKeyDown == Keys.None) return;
+            _sprintKeyDown = Keys.None;
+            _sprintEndedMs = Environment.TickCount64;
+            CombatAgent.Instance?.Recorder?.Event("sprint_end", new { reason = why, startedFor = _sprintReason });
         }
 
         // Pumped once per tick by the routine so click-mode skills get released without

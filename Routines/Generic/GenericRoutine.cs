@@ -8,6 +8,7 @@ using CombatAgent.Core.Combat.Rules;
 using CombatAgent.Core.Combat.Skills;
 using CombatAgent.Core.Events;
 using CombatAgent.Core.Events.Events;
+using CombatAgent.Features.Dodge;
 using CombatAgent.Features.Targeting;
 using CombatAgent.Features.Targeting.EntityInformation;
 using CombatAgent.Features.Targeting.Priority;
@@ -31,6 +32,7 @@ namespace CombatAgent.Routines.Generic
         private readonly RuleEvaluator _ruleEvaluator;
         private readonly ProfileManager _profileManager;
         private readonly LineOfSight _lineOfSight;
+        private readonly DangerAvoider _avoider;
 
         private CombatContext _combatContext;
         private string _currentAreaName;
@@ -103,6 +105,21 @@ namespace CombatAgent.Routines.Generic
         // off mid-animation, lower it for snappier priority switching.
         private const long CAST_ANIMATION_MAX_MS = 400;
 
+        // Shortest time a cast is held before an early finish (Combat > Early Cast End) may end it.
+        private const long MIN_CAST_HOLD_MS = 60;
+
+        // Combat > Use Real Cast Time: the cast wait is the skill's own attack/cast time plus this
+        // margin, never below CAST_ANIMATION_MAX_MS and never above REAL_CAST_MAX_MS.
+        private const long REAL_CAST_MARGIN_MS = 80;
+        private const long REAL_CAST_MAX_MS = 1500;
+
+        // Combat > Wait For Dodge Roll: longest wait for a roll to end before pressing anyway.
+        private const long DODGE_WAIT_MAX_MS = 1000;
+        private long _dodgeWaitSinceMs;
+
+        // Pause after a press before the approach walk may start (lets the press register).
+        private const long WALK_AFTER_PRESS_MS = 250;
+
         // Both phases are bounded above, so the longest a cast can hold the rotation is
         // CAST_ANIMATION_MAX_MS. There is deliberately no separate wedge timeout any more -
         // the old one existed because gating on CanUse could park the routine indefinitely,
@@ -139,6 +156,9 @@ namespace CombatAgent.Routines.Generic
 
         // True while a ReleaseAtAnimationStage skill is charging toward its release stage.
         private bool _heldCharging;
+
+        // True while the approach walk is running, for the recorder (walk_start / walk_end).
+        private bool _walking;
 
         // Priority of the rule that pressed the skill now casting or held. An interrupt must
         // come from a strictly higher-priority rule.
@@ -310,6 +330,7 @@ namespace CombatAgent.Routines.Generic
             : base("RuleBasedRoutine", gameController)
         {
             _lineOfSight = new LineOfSight(gameController);
+            _avoider = new DangerAvoider(gameController);
             var entityScanner = new EntityScanner(gameController, _lineOfSight);
             var priorityCalculator = new PriorityCalculator(gameController);
 
@@ -533,6 +554,12 @@ namespace CombatAgent.Routines.Generic
                 _heldCharging = false;
             }
 
+            if (result != null && _walking)
+            {
+                _walking = false;
+                recorder?.Event("walk_end", new { reason = "rule", skill = result.Value.skillName });
+            }
+
             var nextSkill = result?.skillName;
 
             // The decision is "this skill on this monster", and the monster is fixed HERE, before the
@@ -567,6 +594,7 @@ namespace CombatAgent.Routines.Generic
             {
                 _lockSkill = null; _lockAim = null;
                 if (recorder?.Active == true) recorder.LogIdle(_combatContext, "no_rule_matched", trace);
+                WalkTowardTarget();
                 return;
             }
 
@@ -606,8 +634,25 @@ namespace CombatAgent.Routines.Generic
             // Click-mode skills are re-pressed every tick, so each of those is a real cast.
             bool continuing = _heldSkill == skillName && !skill.UseClick;
 
+            // A press during a dodge roll is lost or queued behind it: end any sprint and wait for
+            // the roll to finish (at most DODGE_WAIT_MAX_MS, in case the roll cannot be read).
+            if (CombatAgent.Instance.Settings.Combat.WaitForDodgeRoll.Value && PlayerIsDodgeRolling())
+            {
+                SkillHandler.StopSprint("cast");
+                long nowMs = Environment.TickCount64;
+                if (_dodgeWaitSinceMs == 0)
+                {
+                    _dodgeWaitSinceMs = nowMs;
+                    recorder?.Event("wait_dodge", new { skill = skillName });
+                }
+                if (nowMs - _dodgeWaitSinceMs < DODGE_WAIT_MAX_MS) return;
+            }
+            _dodgeWaitSinceMs = 0;
+
             CombatRenderer.LastSkillUsed = skillName;
             SkillMonitor.TrackUse(skill);
+            // Never press a skill with the sprint key still down.
+            SkillHandler.StopSprint("cast");
             SkillHandler.UseSkill(skillName);
             if (!continuing)
             {
@@ -632,6 +677,8 @@ namespace CombatAgent.Routines.Generic
                         acting = pc.ActingAtPress,
                         baseStage = pc.BaseStage,
                         waitMs = StartWaitMs(skillName),
+                        castMaxMs = CastMaxMs(skillName),
+                        reach = SkillReachInfo(skillName),
                     });
             }
             if (recorder?.Active == true)
@@ -646,6 +693,81 @@ namespace CombatAgent.Routines.Generic
             _pressRule = result.Value.rule;
             _animationStarted = false;
             _pressTimestamp = Environment.TickCount64;
+        }
+
+        // No rule can fire and a target is still far away (usually out of its skills' range): walk
+        // toward it until it is within Approach Stop Distance. Never during a cast, and not in the
+        // moment just after a press. The Move key is released by the next skill press, and the cursor
+        // is only moved while walking.
+        // Dodge (Settings > Dodge): walking out of dangerous ground and rolling out of attacks come
+        // before the rules. When it acts, any held skill key has been released, so the cast state
+        // is cleared to match.
+        protected override bool PreTick()
+        {
+            bool took;
+            try
+            {
+                took = _avoider.Tick(p => MoveCursor(p), (p, tol) => IsCursorAt(p, tol), SkillHandler,
+                    CombatAgent.Instance?.Recorder);
+            }
+            catch (Exception ex)
+            {
+                DebugWindow.LogError($"[CombatAgent] dodge failed: {ex.Message}");
+                return false;
+            }
+            if (!took) return false;
+            _heldSkill = null;
+            _activeCastSkill = null;
+            _animationStarted = false;
+            _heldCharging = false;
+            if (_walking)
+            {
+                _walking = false;
+                CombatAgent.Instance?.Recorder?.Event("walk_end", new { reason = "dodge" });
+            }
+            return true;
+        }
+
+        private void WalkTowardTarget()
+        {
+            var combat = CombatAgent.Instance?.Settings?.Combat;
+            if (combat == null || !combat.ApproachTarget.Value) return;
+            if (IsPlayerUsingAbility()) return;
+            if (Environment.TickCount64 - _pressTimestamp < WALK_AFTER_PRESS_MS) return;
+
+            var target = _combatContext?.LogicalTarget;
+            var player = GameController?.Player;
+            if (target == null || player == null) return;
+            var recorder = CombatAgent.Instance?.Recorder;
+            float dist = Vector2.Distance(player.GridPos, target.GridPos);
+            if (dist <= combat.ApproachStopDistance.Value)
+            {
+                if (_walking)
+                {
+                    _walking = false;
+                    recorder?.Event("walk_end", new { reason = "in_range", dist = MathF.Round(dist, 1) });
+                }
+                SkillHandler.StopSprint("in_range");
+                return;
+            }
+
+            // Steer around dangerous ground on the way (Settings > Dodge > Steer Around Ground).
+            var walkTo = _avoider.SteerAround(player.GridPos, target.GridPos);
+            var screen = walkTo == target.GridPos
+                ? GameController.IngameState.Camera.WorldToScreen(target.Pos)
+                : DangerAvoider.ToScreen(GameController, walkTo, player);
+            if (screen == Vector2.Zero) return;
+            if (!_walking)
+            {
+                _walking = true;
+                recorder?.Event("walk_start", new { dist = MathF.Round(dist, 1), stopAt = combat.ApproachStopDistance.Value });
+            }
+            MoveCursor(screen);
+            SkillHandler.UseSkill("Move", true);
+            // Long approach: sprint. A sprint already running is kept until the target is in
+            // range or a skill is pressed, even once the distance drops below the minimum.
+            if (dist >= combat.SprintMinDistance.Value)
+                SkillHandler.Sprint("approach", dist);
         }
 
         // ---- Aim lock ----
@@ -737,6 +859,52 @@ namespace CombatAgent.Routines.Generic
         // Per-skill grace period for a press to turn into a cast: 125% of the 75th-percentile
         // start latency seen so far, within sane bounds. The default applies until three starts
         // have been seen.
+        // Outer limit for waiting on a cast animation. With Combat > Use Real Cast Time: the skill's
+        // own attack or cast time from its stats plus REAL_CAST_MARGIN_MS (never below the old
+        // fixed CAST_ANIMATION_MAX_MS). Without it, or when the time cannot be read: the fixed value.
+        private long CastMaxMs(string skillName)
+        {
+            var combat = CombatAgent.Instance?.Settings?.Combat;
+            if (combat == null || !combat.UseRealCastTime.Value || string.IsNullOrEmpty(skillName))
+                return CAST_ANIMATION_MAX_MS;
+            var player = GameController?.Player;
+            int ms = 0;
+            if (ActorSkillReader.TryGetStat(player, skillName, GameStat.AttackDurationMs, out var attackMs) && attackMs > 0)
+                ms = attackMs;
+            else if (ActorSkillReader.TryGetStat(player, skillName, GameStat.SpellCastDurationMs, out var castMs) && castMs > 0)
+                ms = castMs;
+            if (ms <= 0) return CAST_ANIMATION_MAX_MS;
+            return Math.Clamp(ms + REAL_CAST_MARGIN_MS, CAST_ANIMATION_MAX_MS, REAL_CAST_MAX_MS);
+        }
+
+        // The skill's reach numbers from the game, for the recording (to check which one matches
+        // where hits really land before anything is gated on them).
+        private object SkillReachInfo(string skillName)
+        {
+            var player = GameController?.Player;
+            int Get(GameStat s) => ActorSkillReader.TryGetStat(player, skillName, s, out var v) ? v : 0;
+            return new
+            {
+                maxAttack = Get(GameStat.MainHandMaximumAttackDistance),
+                weapon = Get(GameStat.VirtualMainHandTotalAttackDistance),
+                melee = Get(GameStat.MeleeRange),
+                radius = Get(GameStat.ActiveSkillAreaOfEffectRadius),
+            };
+        }
+
+        // True while the player's current action is a dodge roll.
+        private bool PlayerIsDodgeRolling()
+        {
+            try
+            {
+                var player = GameController?.Player;
+                if (player == null || !player.TryGetComponent<Actor>(out var actor)) return false;
+                var name = actor.CurrentAction?.Skill?.InternalName;
+                return name != null && name.IndexOf("dodge_roll", StringComparison.OrdinalIgnoreCase) >= 0;
+            }
+            catch { return false; }
+        }
+
         private long StartWaitMs(string skillName)
         {
             if (skillName == null || !_startLatencies.TryGetValue(skillName, out var l) || l.Count < 3)
@@ -860,8 +1028,16 @@ namespace CombatAgent.Routines.Generic
             // character is attacking the whole time, so that is not dead air - but it is a
             // stall in reaction time, and it is the same shape of mistake as gating on
             // CanUse was.
-            if (acting && elapsed < CAST_ANIMATION_MAX_MS)
-                return false;
+            if (acting && elapsed < CastMaxMs(_activeCastSkill))
+            {
+                // Finish early once the animation is far enough along (Combat > Early Cast End).
+                // If the progress cannot be read, keep the full wait.
+                var progress = PlayerAnimationProgress();
+                bool doneEarly = progress >= 0f
+                                 && progress >= CombatAgent.Instance.Settings.Combat.EarlyCastEndProgress.Value
+                                 && elapsed >= MIN_CAST_HOLD_MS;
+                if (!doneEarly) return false;
+            }
 
             _activeCastSkill = null;
             _animationStarted = false;
@@ -886,6 +1062,19 @@ namespace CombatAgent.Routines.Generic
             }
             catch { }
             return null;
+        }
+
+        // The player's animation progress (0..1), or -1 when unreadable.
+        private float PlayerAnimationProgress()
+        {
+            try
+            {
+                var player = GameController?.Player;
+                if (player == null || !player.TryGetComponent<Actor>(out var actor)) return -1f;
+                var ac = actor.AnimationController;
+                return ac == null ? -1f : ac.AnimationProgress;
+            }
+            catch { return -1f; }
         }
 
         private bool IsPlayerUsingAbility()

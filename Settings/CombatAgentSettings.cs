@@ -23,6 +23,8 @@ public class CombatAgentSettings : ISettings
     public CombatSettings Combat { get; set; } = new();
     public MouseSettings Mouse { get; set; } = new();
     public RuleSettings Rules { get; set; } = new();
+    [Menu("Dodge", "Uses the danger zones EffectZones has learned: walks out of dangerous ground, steers the approach walk around it, and dodge rolls out of attacks about to land. Needs the EffectZones plugin with learning on. Only while the agent hotkey is held")]
+    public DodgeSettings Dodge { get; set; } = new();
     [Menu("Recording", "Session recorder for debugging rules. Bind a start and a stop key below, press start, fight, then press stop. Each recording writes two files to the Recordings folder next to the plugin DLL: rec_<time>.jsonl (every skill the character used plus every decision the rules made, with the targets and monster counts they saw) and rec_<time>.profile.json (a copy of the active profile at that moment). Use them to see why a rule did or did not fire. Recording runs even while the agent is idle, so manual play is captured too.")]
     public RecordingSettings Recording { get; set; } = new();
 }
@@ -124,7 +126,7 @@ public class TargetingSettings
     public RangeNode<float> TargetSwitchThreshold { get; set; } = new(1.209f, 0.0f, 3.0f);
 
     [Menu("Target Switch Cooldown", "Minimum seconds between target re-selections. 0 = re-evaluate every tick")]
-    public RangeNode<float> TargetSwitchCooldown { get; set; } = new(0.0f, 0.0f, 3.0f);
+    public RangeNode<float> TargetSwitchCooldown { get; set; } = new(0.2f, 0.0f, 3.0f);
 
     public PrioritySettings Priorities { get; set; } = new();
     public LineOfSightSettings LineOfSight { get; set; } = new();
@@ -204,6 +206,30 @@ public class CombatSettings
 {
     public RangeNode<float> CombatRange { get; set; } = new(86.104f, 1f, 1000f);
 
+    [Menu("Approach Target", "When no rule can fire, walk toward the target until it is within Approach Stop Distance, instead of standing still. Off = stand still, as before")]
+    public ToggleNode ApproachTarget { get; set; } = new(true);
+
+    [Menu("Approach Stop Distance", "Grid units from the target at which the approach walk stops. Only used with Approach Target")]
+    public RangeNode<float> ApproachStopDistance { get; set; } = new(30f, 5f, 100f);
+
+    [Menu("Early Cast End", "Progress (0-1) of the cast animation at which the next decision is made. 1 = wait for the whole animation, as before. Lower = faster chaining, but a press made late in an animation may be lost")]
+    public RangeNode<float> EarlyCastEndProgress { get; set; } = new(0.7f, 0.3f, 1f);
+
+    [Menu("Use Real Cast Time", "Wait for a cast as long as the skill really takes (its attack or cast time from the game, plus a little), instead of a fixed 400 ms. Slow skills (e.g. Sand Scour ~700 ms) are then no longer cut by the next press. Off = fixed 400 ms, as before")]
+    public ToggleNode UseRealCastTime { get; set; } = new(true);
+
+    [Menu("Wait For Dodge Roll", "Do not press a skill while the character is in a dodge roll (the press would be lost or queued); any sprint is ended first. Waits at most 1 s")]
+    public ToggleNode WaitForDodgeRoll { get; set; } = new(true);
+
+    [Menu("Sprint", "Hold the game's Dodge/Sprint key while walking: always when there is no target, and during the approach walk when the target is at least Sprint Min Distance away. Every sprint starts with a dodge roll, and a hit can make you stumble. Off = never sprint, as before")]
+    public ToggleNode Sprint { get; set; } = new(true);
+
+    [Menu("Sprint Key", "The game's Dodge/Sprint key (Options > Input). Space by default")]
+    public HotkeyNode SprintKey { get; set; } = new(Keys.Space);
+
+    [Menu("Sprint Min Distance", "Grid units: the approach walk only sprints when the target is at least this far away. Shorter walks are faster without the dodge roll")]
+    public RangeNode<float> SprintMinDistance { get; set; } = new(60f, 20f, 200f);
+
     [Menu("Combo Range", "Max distance (grid units) from the player for Contagion / Essence Drain combo targets and the ComboRange rule value. Shared by every profile.")]
     public RangeNode<float> ComboRange { get; set; } = new(80f, 20f, 200f);
 
@@ -218,4 +244,41 @@ public class CombatSettings
         EnableItemCollapsing = true,
         EnableControls = false,
     };
+}
+
+[Submenu(CollapsedByDefault = true)]
+public class DodgeSettings
+{
+    [Menu("Enable", "Master switch for everything below. Off = no walking out, no steering, no rolling")]
+    public ToggleNode Enable { get; set; } = new(true);
+
+    [Menu("Walk Out Of Ground", "Standing in dangerous ground (pools, burning ground, landing spots learned as dangerous): walk out the shortest way before casting")]
+    public ToggleNode WalkOutOfGround { get; set; } = new(true);
+
+    [Menu("Steer Around Ground", "The approach walk turns up to 120 degrees to pass dangerous ground instead of walking into it")]
+    public ToggleNode SteerAroundGround { get; set; } = new(true);
+
+    [Menu("Dodge Roll", "Roll out of an attack learned as dangerous that is about to land on you, if there is time (see Min/Max Lead). Uses the Sprint Key (the game's Dodge key)")]
+    public ToggleNode DodgeRoll { get; set; } = new(true);
+
+    [Menu("Only Big Hits And Bosses", "Roll only for attacks that hit hard (big-hit rule) or come from a boss; other dangerous attacks are walked out of or ignored")]
+    public ToggleNode OnlyBigHitsAndBosses { get; set; } = new(false);
+
+    [Menu("Min Lead (ms)", "Do not roll if the hit lands sooner than this: too late, the roll would only cost damage")]
+    public RangeNode<int> MinLeadMs { get; set; } = new(200, 0, 1000);
+
+    [Menu("Max Lead (ms)", "Do not roll for hits further away than this yet (wait, the attack may still turn)")]
+    public RangeNode<int> MaxLeadMs { get; set; } = new(1200, 300, 4000);
+
+    [Menu("Roll Distance", "Grid units a dodge roll carries the character. Each dodge records how far it really went (dodge_result 'moved'), so this can be set from a recording")]
+    public RangeNode<float> RollDistance { get; set; } = new(25f, 8f, 60f);
+
+    [Menu("Safety Margin", "Grid units added to every danger area when deciding inside / outside and where to land")]
+    public RangeNode<float> SafetyMargin { get; set; } = new(3f, 0f, 15f);
+
+    [Menu("Roll Cooldown (ms)", "Shortest time between two dodge rolls")]
+    public RangeNode<int> RollCooldownMs { get; set; } = new(1000, 300, 5000);
+
+    [Menu("Check Walls", "Never roll or walk out toward a spot the walkable map marks as blocked")]
+    public ToggleNode CheckWalls { get; set; } = new(true);
 }

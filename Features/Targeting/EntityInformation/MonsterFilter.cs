@@ -1,3 +1,4 @@
+using ExileCore2.PoEMemory.Components;
 using ExileCore2.PoEMemory.MemoryObjects;
 using ExileCore2.Shared.Enums;
 using System;
@@ -44,6 +45,8 @@ namespace CombatAgent.Features.Targeting.EntityInformation
 
                 bool immune = e.Stats != null
                               && e.Stats.TryGetValue(GameStat.CannotBeDamaged, out var v) && v == 1;
+                // The Life component's own invulnerable flag (boss phases, shielded monsters).
+                if (!immune && e.TryGetComponent<Life>(out var life) && life.Invulnerable) immune = true;
                 if (_immuneCache.Count > 2000) _immuneCache.Clear();
                 _immuneCache[addr] = (now, immune);
                 return immune;
