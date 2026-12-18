@@ -79,6 +79,25 @@ not from this source folder. If you edit a profile file by hand, edit the copy t
 **Reload Profile From Disk**. Do not re-select the profile in the dropdown, because that saves the menu over
 the file first. Rule changes need only a reload. Code changes need a rebuild and a HUD recompile.
 
+## Dodging (needs EffectZones)
+
+CombatAgent can avoid danger with the help of a second plugin, EffectZones. EffectZones learns which monster
+attacks and ground effects hurt you and shares those danger zones through the HUD's PluginBridge. CombatAgent
+then walks out of dangerous ground, steers the approach walk around it and dodge rolls out of attacks that are
+about to land. After a roll it tells EffectZones, so learning knows about the dodge.
+
+**This needs the extended EffectZones:** https://github.com/UltimateMaxs/EffectZones/tree/my-version.
+The original EffectZones does not share danger zones. Without the extended one CombatAgent works as usual, it
+just does not dodge.
+
+1. Put both plugins in `Plugins/Source` and enable both in the HUD.
+2. EffectZones: turn on **Enable Learning**. It has to see attacks before it knows them, so dodging gets better
+   as you play. Boss attacks can count as dangerous from the start (**Treat Boss Attacks As Dangerous**).
+3. CombatAgent: turn on **Dodge > Enable** and set **Combat > Sprint Key** to the game's dodge key.
+
+Dodging only works while the agent hotkey is held. When the plugins are linked, the HUD log shows
+"dodge: connected to EffectZones danger zones".
+
 ## How to write a rule
 
 A rule is one JSON object, or one entry under Rules > Rule Groups in the HUD.
