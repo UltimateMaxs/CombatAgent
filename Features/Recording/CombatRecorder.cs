@@ -378,6 +378,8 @@ namespace CombatAgent.Features.Recording
                         memUses = SafeInt(() =>
                             global::CombatAgent.Core.Combat.Skills.CooldownMemory.TryRead(ctx.Player, s.Name, out var c)
                                 ? c.Remaining : -1),
+                        // Glory from memory (-1 = not a Glory skill / unreadable).
+                        glory = global::CombatAgent.Core.Combat.Skills.GloryMemory.Read(ctx.Player, s.Name),
                     }).ToList(),
                 };
             }

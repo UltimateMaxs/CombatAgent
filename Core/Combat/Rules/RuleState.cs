@@ -128,6 +128,20 @@ namespace CombatAgent.Core.Combat.Rules
             catch { return 0; }
         }
 
+        // Milliseconds since a player buff was last seen: 0 while it is up, a very large number when it
+        // was never seen. The game does not say when a buff ended, so it is remembered here each time a
+        // rule asks. Glory cannot build while its own skill is active, so this is the build-up time:
+        //   MsSinceBuff("sand_vortex") >= 12000
+        // With ActiveGround it counts the casts made since the buff ended:
+        //   ActiveGround("EvisceratePlayer", MsSinceBuff("sand_vortex"), 99) >= 5
+        private static readonly System.Collections.Generic.Dictionary<string, long> _buffSeenAt = new();
+        public double MsSinceBuff(string buffName)
+        {
+            long now = System.Environment.TickCount64;
+            if (HasBuff(buffName)) { _buffSeenAt[buffName] = now; return 0; }
+            return _buffSeenAt.TryGetValue(buffName, out long at) ? now - at : 1e9;
+        }
+
         // Returns the FlaskSlot field of a player buff. Some stacking buffs store their
         // stack count here rather than in BuffCharges (e.g. Whirling Slash's
         // "spear_sandstorm_allies", which peaks at 6). Returns 0 if the buff is absent.
@@ -765,6 +779,15 @@ namespace CombatAgent.Core.Combat.Rules
             int n = global::CombatAgent.Core.Combat.Skills.ChargeTracker.Available(_ctx.Player, name);
             return n == int.MaxValue ? 99 : n;
         }
+
+        // Current Glory of a skill, read from memory. -1 when it cannot be read (skill not socketed, or
+        // the game was patched), so a rule can fall back to an estimate:
+        //   Glory("SandblastPlayer") >= 100
+        //   (Glory("SandblastPlayer") >= 100 || (Glory("SandblastPlayer") < 0 && MsSinceBuff("sand_vortex") >= 12000))
+        // How much a skill needs: SkillStat(name, "VirtualAmountOfGloryRequired").
+        public double Glory(string name) =>
+            global::CombatAgent.Core.Combat.Skills.GloryMemory.Read(_ctx.Player, name);
+
         // True while the player is mid-ability and the current action's name contains the given text
         // (case-insensitive). Channelled skills show up under their animation action, for example
         // Oil Barrage is "ElectricSpit". Use it to keep a channel going after the resource that

@@ -892,6 +892,9 @@ namespace CombatAgent.Routines.Generic
             };
         }
 
+        // Walking on after a kill waits for this. A dodge roll is not waited for: a sprint starts with one.
+        protected override bool MidSkill() => IsPlayerUsingAbility() && !PlayerIsDodgeRolling();
+
         // True while the player's current action is a dodge roll.
         private bool PlayerIsDodgeRolling()
         {

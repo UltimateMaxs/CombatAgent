@@ -125,6 +125,7 @@ namespace CombatAgent.Core.Combat
             {
                 RestoreCursor();
                 _inCombat = false;
+                _midSkillSinceMs = 0;
                 SkillHandler.ReleaseAllSkills();
             }
         }
@@ -148,10 +149,32 @@ namespace CombatAgent.Core.Combat
             MoveCursor(_preTargetMousePosition + new Vector2(MathF.Cos(angle), MathF.Sin(angle)) * radius);
         }
 
+        // True while the character is still performing a skill that walking or sprinting would cut short.
+        protected virtual bool MidSkill() => false;
+
+        // Never wait longer than this, so a wrong reading cannot leave the character standing still.
+        private const long MID_SKILL_MAX_MS = 4000;
+        private long _midSkillSinceMs;
+
+        private bool WaitForSkillToFinish()
+        {
+            if (!MidSkill())
+            {
+                _midSkillSinceMs = 0;
+                return false;
+            }
+
+            if (_midSkillSinceMs == 0) _midSkillSinceMs = Environment.TickCount64;
+            return Environment.TickCount64 - _midSkillSinceMs < MID_SKILL_MAX_MS;
+        }
+
         private void Orbwalk()
         {
             if (!_inCombat)
             {
+                // The target died mid-swing: let the skill finish before walking on.
+                if (WaitForSkillToFinish()) return;
+
                 SkillHandler.UseSkill(MOVE_SKILL_NAME, true);
                 // No target: sprint toward the cursor (only if Sprint is on).
                 SkillHandler.Sprint("no_target");

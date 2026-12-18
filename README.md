@@ -147,13 +147,13 @@ A rule is one JSON object, or one entry under Rules > Rule Groups in the HUD.
 
 | Group | Members |
 |---|---|
-| Player | `HasBuff(n)`, `BuffCharges(n)`, `BuffTimeLeft(n)`, `HPPercent`, `ESPercent`, `PowerCharges`, `PlayerStat(name)` (GameStat name), `Rage`, `MaxRage`, `RageIsMaxed`, `AnimationStage` |
+| Player | `HasBuff(n)`, `BuffCharges(n)`, `BuffTimeLeft(n)`, `MsSinceBuff(n)` (0 while up, else ms since it was last seen), `HPPercent`, `ESPercent`, `PowerCharges`, `PlayerStat(name)` (GameStat name), `Rage`, `MaxRage`, `RageIsMaxed`, `AnimationStage` |
 | Target | `TargetIsElite`, `TargetIsRare`, `TargetIsUnique`, `TargetIsNormal`, `TargetDistance`, `TargetHPPercent` (0 to 1), `TargetShockPct`, `TargetHasBuff(n)`, `TargetInPack`, `TargetIsCullable`, `TargetIsPrimedForStun`, `TargetMarkedForCull` |
 | Around you | `NearbyElites(r)`, `NearbyMonsters(r)` (includes the target), `ConeMonsters(angle, r)`, `NearbyCorpse(r)`, `AnyNearbyShocked(r)`, `AnyNearbyHasBuff(b, r)` |
 | Around the target | `MonstersNearTarget(r)` (does not count the target), `AnyNearTargetHasBuff(b, r)` |
 | Cast history | `RecentlyCast(skill, ms)`, `RecentlyCastOn(skill, ms)` (same target only), `LastCast(skill)`, `CastsSince(skill, "A,B")` (casts of skill since the latest A or B) |
 | Objects | `NearbyObjectCount(path, r)`, `ObjectCountNearTarget(path, r)`, `ObjectNearObject(pathA, pathB, r)` (non-monster entities and friendly totems, matched by path fragment) |
-| Skill state | `SkillEquipped(n)`, `SkillCanUse(n)`, `SkillCharges(n)` (cooldown charges read from memory, less presses not yet registered; skills at 0 are never pressed), `TempRemainingUses(n)` (raw cooldown charges from memory with corrected offsets, 99 if the skill has none; stand-in for ExileApi's broken `RemainingUses`), `SkillStage(n)`, `SkillUses(n)`, `SkillReleasing(n, stage)`, `IsChannelling(action)`, `GroundSlotsFree(n)`, `SkillStat(n, stat)` |
+| Skill state | `SkillEquipped(n)`, `SkillCanUse(n)`, `SkillCharges(n)` (cooldown charges read from memory, less presses not yet registered; skills at 0 are never pressed), `TempRemainingUses(n)` (raw cooldown charges from memory with corrected offsets, 99 if the skill has none; stand-in for ExileApi's broken `RemainingUses`), `Glory(n)` (current Glory read from memory, -1 if unreadable), `SkillStage(n)`, `SkillUses(n)`, `SkillReleasing(n, stage)`, `IsChannelling(action)`, `GroundSlotsFree(n)`, `SkillStat(n, stat)` |
 | Settings | `ComboRange` |
 
 `HANDOFF_ProfileAuthoring.md` has the full list, the evaluator order and measured skill timings.
