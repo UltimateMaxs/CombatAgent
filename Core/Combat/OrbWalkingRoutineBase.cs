@@ -113,7 +113,9 @@ namespace CombatAgent.Core.Combat
         {
             if (!_inCombat)
             {
-                _preTargetMousePosition = ExileCore2.Input.MousePosition;
+                // Coming from a walk around a wall: the cursor was ours, go back to where the player had it.
+                _preTargetMousePosition = _guided ? _preGuideMousePosition : ExileCore2.Input.MousePosition;
+                _guided = false;
                 _inCombat = true;
                 SkillHandler.ReleaseAllSkills();
             }
@@ -168,16 +170,57 @@ namespace CombatAgent.Core.Combat
             return Environment.TickCount64 - _midSkillSinceMs < MID_SKILL_MAX_MS;
         }
 
+        // Where to walk while there is no target (screen position); far = worth sprinting.
+        protected virtual bool TryGuide(out Vector2 screen, out bool far)
+        {
+            screen = default;
+            far = false;
+            return false;
+        }
+
+        private void EndGuide()
+        {
+            if (!_guided) return;
+            _guided = false;
+            MoveCursor(_preGuideMousePosition);
+        }
+
+        private const long GUIDE_AFTER_MS = 300;
+        private bool _guided;
+        private Vector2 _preGuideMousePosition;
+
+        private const long SPRINT_AFTER_MS = 700;
+        private long _noTargetSinceMs, _orbwalkMs;
+
         private void Orbwalk()
         {
+            long now = Environment.TickCount64;
+            if (_inCombat || now - _orbwalkMs > 500) _noTargetSinceMs = now;
+            _orbwalkMs = now;
             if (!_inCombat)
             {
                 // The target died mid-swing: let the skill finish before walking on.
                 if (WaitForSkillToFinish()) return;
 
+                // Nothing to attack in sight: the routine may know a way to something (walls in between).
+                if (now - _noTargetSinceMs >= GUIDE_AFTER_MS && TryGuide(out var guide, out bool far))
+                {
+                    if (!_guided)
+                    {
+                        _guided = true;
+                        _preGuideMousePosition = ExileCore2.Input.MousePosition;
+                    }
+                    MoveCursor(guide);
+                    SkillHandler.UseSkill(MOVE_SKILL_NAME, true);
+                    if (far) SkillHandler.Sprint("around_wall");
+                    return;
+                }
+                EndGuide();
+
                 SkillHandler.UseSkill(MOVE_SKILL_NAME, true);
-                // No target: sprint toward the cursor (only if Sprint is on).
-                SkillHandler.Sprint("no_target");
+                // No target for a moment, so really travelling: sprint toward the cursor (only if Sprint is on).
+                // Not right after a kill: the roll a sprint starts with would delay the next fight.
+                if (now - _noTargetSinceMs >= SPRINT_AFTER_MS) SkillHandler.Sprint("no_target");
             }
         }
 
@@ -187,6 +230,7 @@ namespace CombatAgent.Core.Combat
             {
                 EndCombat();
             }
+            EndGuide();
             SkillHandler.ReleaseAllSkills();
             base.Stop();
         }

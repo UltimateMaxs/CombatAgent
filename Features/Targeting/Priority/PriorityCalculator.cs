@@ -134,7 +134,8 @@ namespace CombatAgent.Features.Targeting.Priority
         }
         private float CalculateWeight(Entity entity, Vector2 playerPos, float distance)
         {
-            if (distance > _maxTargetDistance) return 0f;
+            // Farther away, but on the screen (Whole Screen): the nearest one, and only when nothing closer is left.
+            if (distance > _maxTargetDistance) return 0.001f * _maxTargetDistance / distance;
 
             var distanceNormalized = 1f - (distance / _maxTargetDistance);
 

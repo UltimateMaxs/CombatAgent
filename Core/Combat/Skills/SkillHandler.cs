@@ -1,5 +1,7 @@
 ﻿using ExileCore2;
+using ExileCore2.PoEMemory.Components;
 using ExileCore2.PoEMemory.Elements;
+using ExileCore2.Shared.Enums;
 using ExileCore2.Shared.Nodes;
 using CombatAgent.Features.Input;
 using CombatAgent.Settings;
@@ -7,6 +9,7 @@ using GameOffsets2;
 using System;
 using System.Collections.Generic;
 using System.Linq;
+using System.Numerics;
 using Keys = System.Windows.Forms.Keys;
 
 namespace CombatAgent.Core.Combat.Skills
@@ -289,6 +292,7 @@ namespace CombatAgent.Core.Combat.Skills
             Keys key = combat.SprintKey.Value;
             if (key == Keys.None) return;
             if (IsSprinting) return;
+            if (KnockedDown() || MonsterWithin(SPRINT_START_CLEAR)) return;
             if (_sprintKeyDown != Keys.None) NoteSprintEnd("key_lost");
             if (Environment.TickCount64 - _sprintEndedMs < SPRINT_RESTART_MS) return;
 
@@ -303,6 +307,35 @@ namespace CombatAgent.Core.Combat.Skills
             {
                 DebugWindow.LogError($"[SkillHandler] Error starting sprint: {ex.Message}");
             }
+        }
+
+        // Any hit knocks a sprinting character down for up to 3 seconds, also shortly after the key is let go.
+        // So there is no sprint near living monsters, those the settings ignore included.
+        private const float SPRINT_START_CLEAR = 75f;    // grid units; a sprint starts with a roll of about 45
+        private const float SPRINT_STOP_CLEAR = 60f;
+        private const int ACTION_KNOCKED_DOWN = 512;     // not named in ActionFlags
+
+        private bool KnockedDown()
+        {
+            try
+            {
+                return _gameController.Player.TryGetComponent<Actor>(out var actor) &&
+                       ((int)actor.Action & ACTION_KNOCKED_DOWN) != 0;
+            }
+            catch { return false; }
+        }
+
+        private bool MonsterWithin(float range)
+        {
+            try
+            {
+                var p = _gameController.Player.GridPos;
+                foreach (var m in _gameController.EntityListWrapper.ValidEntitiesByType[EntityType.Monster])
+                    if (m != null && m.IsAlive && m.IsHostile && m.IsTargetable && !m.IsHidden &&
+                        Vector2.DistanceSquared(m.GridPos, p) <= range * range) return true;
+            }
+            catch { }
+            return false;
         }
 
         // Lets go of the sprint key (if held) and records why.
@@ -326,6 +359,9 @@ namespace CombatAgent.Core.Combat.Skills
         public void ProcessPendingInput()
         {
             _keyHandler.ProcessPendingReleases();
+            if (_sprintKeyDown == Keys.None) return;
+            if (KnockedDown()) StopSprint("knocked_down");
+            else if (MonsterWithin(SPRINT_STOP_CLEAR)) StopSprint("monster_near");
         }
 
         public IReadOnlyCollection<ActiveSkill> GetAllSkills() => _skills.Values;

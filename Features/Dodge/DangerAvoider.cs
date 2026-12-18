@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Linq;
 using System.Numerics;
 using ExileCore2;
 using ExileCore2.PoEMemory.Components;
@@ -13,11 +14,9 @@ namespace CombatAgent.Features.Dodge
     // Uses the danger zones EffectZones has learned (shared through the PluginBridge) while the
     // agent hotkey is held:
     //
-    //   1. Walk out of dangerous ground the character stands in (pools, burning ground, landing
-    //      spots), the shortest way, and steer the approach walk around such ground.
-    //   2. Dodge roll out of an attack that is about to land on the character, when there is
-    //      still time for it (Min/Max Lead), in the direction that leaves the area soonest and
-    //      lands neither in another danger zone nor, as far as the walkable map tells, in a wall.
+    //   1. Compare standing still, walking and rolling in 16 directions by where the character would be
+    //      when things land, with the speed and roll measured for this character, and do the best one.
+    //   2. Steer the approach walk around dangerous ground and wait for boss attacks to land.
     //   3. Record every dodge and, a second later, whether the character still took damage.
     //
     // Without EffectZones (or with nothing dangerous nearby) it does nothing.
@@ -31,14 +30,25 @@ namespace CombatAgent.Features.Dodge
         private const long RESULT_AFTER_MS = 1000;      // when a dodge's outcome is checked
         private const float RESULT_HIT_PCT = 3f;        // a drop this big after a dodge counts as "still hit"
         private const float WALK_LOOKAHEAD = 20f;       // grid units checked ahead of the approach walk
-        private const float WALK_SPEED = 35f;           // grid units per second, careful estimate without a sprint
-        private const float THROUGH_MIN_MS = 80f;       // strikes / projectiles: a roll starts about 50 ms after the key ...
-        private const float THROUGH_MAX_MS = 300f;      // ... and only its first part avoids them
+        private const float THROUGH_MAX_MS = 275f;      // strikes / projectiles: a roll starts about 50 ms after the key and avoids them for its first half
         private const long ROLL_START_MS = 200;         // no roll after this long: the game ignored the key
-        private const int MAX_NOT_STARTED = 10;
+        private const float HOLD_MS = 1200f;            // the approach waits for attacks landing within this time
+        private const long HOLD_SKILL_MAX_MS = 1500;
+        private const float SPRINT_LOOK_MS = 900f;
+        private const int QUICK_TRIES = 3;
+        private const float SNAP_MIN_DIST = 12f;         // grid units a skill must show the character away to be judged
+        private const float ACT_FROM = 0.3f;            // expected cost of standing still that is worth a reaction
+        private const float WORTH_MOVING = 0.12f;        // moving has to save at least this much
+        private const float ROLL_COST = 0.12f;
+        private const float WALK_COST = 0.04f;
+        private const float BUSY_WALK_COST = 0.25f;
+        private const float KEEP_DIR = 0.05f;
+        private const float GROUND_COST = 0.1f;         // per 100 ms in dangerous ground
+        private const float EDGE_COST = 0.35f;
+        private const float GROUND_LOOK_MS = 900f;
+        private const float DEADLY_PART = 0.5f;         // a hit this big compared with the life left is always worth it
         private const float CROWD_NEAR = 15f;           // grid units: monsters this close count toward a crowd
         private const float CROWD_RANGED = 70f;         // up to here they count while they attack
-        private const float MAX_WALK_OUT = 40f;         // ground wider than this is not walked out of
         private const float GRID_TO_WORLD = 250f / 23f;
         private const long NO_WAY_LOG_MS = 1000;
 
@@ -52,12 +62,30 @@ namespace CombatAgent.Features.Dodge
         private long _beforeRollMs = -100000;
         private bool _startPending;
         private int _notStarted;
+        private long _rollBackoffUntil;
+        private readonly Dictionary<string, int> _stuck = new();    // skill -> rolls ignored during it
+        private string _lastPress;
+        private long _lastPressMs, _holdSinceMs;
+        private bool _rollFromBusy;
+        private Vector2 _walkCheckPos;
+        private long _walkCheckMs, _noWalkUntil;
+        private readonly MoveStats _move = new();
+        private bool _wasRolling, _rollIsDodge;
+        private Vector2 _rollStartPos, _tickPos, _lastPos, _walkDir;
+        private long _rollStartMs, _lastPosMs;
         private Vector2? _pendingRoll;
         private long _pendingSinceMs;
         private string _pendingWhy;
         private Vector2 _pendingFrom;
         private bool _walkingOut;
         private long _lastNoWayLogMs;
+
+        // Where the character is while a skill moves it, see Where().
+        private readonly Dictionary<string, int> _snapsBack = new();   // skill -> above 0: returns to where it started
+        private string _skill;
+        private Vector2 _skillFrom;
+        private float _skillFar;
+        private long _skillSeenMs;
 
         private bool _awaitResult;
         private long _resultAtMs;
@@ -76,6 +104,9 @@ namespace CombatAgent.Features.Dodge
             _gc = gc;
             Current = this;
         }
+
+        // Measured walking speed of this character, grid units per second.
+        public float WalkSpeed => _move.Walk;
 
         private static global::CombatAgent.Settings.DodgeSettings S => CombatAgent.Instance?.Settings?.Dodge;
 
@@ -143,11 +174,12 @@ namespace CombatAgent.Features.Dodge
             var zones = Zones();
             if (zones == null) return false;
             bool? crowd = null;
+            Vector2 shown = player.GridPos, me = Where(player);
             foreach (var z in zones)
             {
                 if (!Wanted(z, s) || z[0] == 2f || z[7] < 0f || z[7] > ms) continue;
                 foreach (var q in points)
-                    if (Inside(z, q, 0f) && WorthIt(z, player.GridPos, s.Tuning, ref crowd)) return true;
+                    if (Inside(z, q == shown ? me : q, 0f) && WorthIt(z, me, s.Tuning, ref crowd)) return true;
             }
             return false;
         }
@@ -185,10 +217,12 @@ namespace CombatAgent.Features.Dodge
             var player = _gc?.Player;
             if (player == null) return false;
             long now = Environment.TickCount64;
+            TrackSkill(player, now);
             CheckResult(player, now, recorder);
             CheckStarted(now, isRolling, recorder);
 
-            var p = player.GridPos;
+            var p = Where(player);
+            Measure(player, skills, now, isRolling != null && isRolling());
 
             // A roll already decided: bring the cursor to the landing point, then tap the key.
             if (_pendingRoll.HasValue)
@@ -213,78 +247,95 @@ namespace CombatAgent.Features.Dodge
             }
             float margin = t.SafetyMargin.Value;
 
-            // 1. An attack about to land on us, with time left to get out: roll.
-            float[] threat = null;
+            // 1. Which dangers count right now.
+            var timed = new List<(float[] z, float weight)>();
+            var ground = new List<float[]>();
             bool? crowd = null;
+            double life = Pool(player, out double maxLife);
+            float lifePct = maxLife > 0 ? (float)(life / maxLife * 100.0) : 100f;
             foreach (var z in zones)
             {
-                if (!Wanted(z, s) || z[0] == 2f) continue;
-                if (Lasting(z) || !Inside(z, p, margin)) continue;
-                // Strikes and projectiles are rolled through at the last moment: earlier, the monster would
-                // just aim again. Areas are left as soon as it is clear where they land.
-                if (RollThrough(z) ? z[7] < THROUGH_MIN_MS || z[7] > THROUGH_MAX_MS
-                                   : z[7] < t.MinLeadMs.Value || z[7] > t.MaxLeadMs.Value) continue;
-                // A pack attacks all the time: without these limits every attack would be the next roll.
+                if (!Wanted(z, s)) continue;
+                if (z[0] == 2f || Lasting(z))
+                {
+                    if (IsBoss(z) || t.RestWalkOutOfGround.Value) ground.Add(z);
+                    continue;
+                }
+                if (z[7] < -Spread(z) || z[7] > t.MaxLeadMs.Value) continue;
+                // Strikes and projectiles would just aim again: answer them at the last moment.
+                if (RollThrough(z) && z[7] > THROUGH_MAX_MS) continue;
                 if (!IsBoss(z) && now - _lastRollMs < t.RestRollPauseMs.Value) continue;
-                if (!WorthIt(z, p, t, ref crowd)) continue;
-                if (threat == null || z[7] < threat[7]) threat = z;
+                if (!WorthIt(z, p, t, ref crowd) && !(z.Length > 12 && z[12] >= lifePct * DEADLY_PART)) continue;
+                timed.Add((z, 1f));
             }
 
-            if (threat != null && now - _lastRollMs >= t.RollCooldownMs.Value)
+            // 2. Compare standing still, walking and rolling in every direction by where the character
+            //    is when things land, and take the cheapest. Uses the measured speed and roll.
+            float stay = Cost(p, Vector2.Zero, MoveKind.Stay, timed, ground, margin);
+            if (stay >= ACT_FROM)
             {
-                // A boss attack is worth rolling onto bad ground for, if there is no clean spot.
-                if (TryFindRoll(p, zones, threat, t, false, out var landing) ||
-                    ((IsBoss(threat) || RollThrough(threat)) && TryFindRoll(p, zones, threat, t, true, out landing)))
+                bool busy = IsBusy(player);
+                bool canRoll = now - _lastRollMs >= t.RollCooldownMs.Value && now >= _rollBackoffUntil;
+                var kind = MoveKind.Stay;
+                Vector2 bestDir = default;
+                float best = stay - WORTH_MOVING;
+                for (int i = 0; i < DIRECTIONS; i++)
                 {
+                    float a = 2f * MathF.PI * i / DIRECTIONS;
+                    var dir = new Vector2(MathF.Cos(a), MathF.Sin(a));
+                    foreach (var k in new[] { MoveKind.Walk, MoveKind.Roll })
+                    {
+                        if (k == MoveKind.Roll && !canRoll) continue;
+                        float reach = k == MoveKind.Roll ? _move.RollDist : _move.Walk * 0.6f;
+                        if (t.CheckWalls.Value && !Walkable(p, p + dir * reach)) continue;
+                        // Walking costs less than a roll, but cannot cut a running cast short.
+                        float c = Cost(p, dir, k, timed, ground, margin) + (k == MoveKind.Roll ? ROLL_COST : busy || now < _noWalkUntil ? BUSY_WALK_COST : WALK_COST);
+                        // Keep the direction of the last tick unless another one is clearly better.
+                        if (k == MoveKind.Walk && _walkingOut && Vector2.Dot(dir, _walkDir) > 0.9f) c -= KEEP_DIR;
+                        c -= 0.0005f * Clearance(zones, p + dir * reach);
+                        if (c < best) { best = c; kind = k; bestDir = dir; }
+                    }
+                }
+
+                var why = timed.Count > 0 ? timed.OrderBy(x => x.z[7]).First().z : ground[0];
+                if (kind == MoveKind.Roll)
+                {
+                    var landing = p + bestDir * _move.RollDist;
                     skills.ReleaseAllSkills();
                     _pendingRoll = landing;
                     _pendingSinceMs = now;
                     _pendingFrom = p;
-                    _pendingWhy = Describe(threat);
+                    _pendingWhy = Describe(why);
                     EndWalkOut(recorder, "roll");
                     var rollScreen = ToScreen(_gc, landing, player);
                     if (rollScreen != Vector2.Zero) moveCursor(rollScreen);
                     return true;
                 }
-                if (now - _lastNoWayLogMs > NO_WAY_LOG_MS)
+                if (kind == MoveKind.Walk)
+                {
+                    var target = p + bestDir * 15f;
+                    var screen = ToScreen(_gc, target, player);
+                    if (screen != Vector2.Zero)
+                    {
+                        moveCursor(screen);
+                        skills.UseSkill("Move", true);
+                        _walkDir = bestDir;
+                        // Told to walk but not moving (held fast by a skill, stun or monsters): a roll is better.
+                        if (!_walkingOut || Vector2.Distance(p, _walkCheckPos) > 3f) { _walkCheckPos = p; _walkCheckMs = now; }
+                        else if (now - _walkCheckMs > 150) _noWalkUntil = now + 600;
+                        if (!_walkingOut)
+                        {
+                            _walkingOut = true;
+                            if (timed.Count > 0) try { _notifyDodge?.Invoke(p.X, p.Y); } catch { _notifyDodge = null; }
+                            recorder?.Event("walk_out_start", new { zone = Describe(why), from = P(p), to = P(target) });
+                        }
+                        return true;
+                    }
+                }
+                else if (now - _lastNoWayLogMs > NO_WAY_LOG_MS)
                 {
                     _lastNoWayLogMs = now;
-                    recorder?.Event("dodge_no_way", new { zone = Describe(threat), at = P(p) });
-                }
-            }
-
-            // 2. Walk out the shortest way: of dangerous ground, and of a boss attack that could not
-            //    be rolled out of (roll on cooldown, no free spot) if walking is fast enough.
-            var ground = new List<float[]>();
-            float[] leave = null;
-            foreach (var z in zones)
-            {
-                if (!Wanted(z, s) || !(z[0] == 2f || Lasting(z)) || !(IsBoss(z) || t.RestWalkOutOfGround.Value)) continue;
-                ground.Add(z);
-                if (leave == null && Inside(z, p, margin)) leave = z;
-            }
-            Vector2 target = default;
-            bool walk = false;
-            if (threat != null && IsBoss(threat) && !RollThrough(threat))
-            {
-                var both = new List<float[]>(ground) { threat };
-                walk = TryWalkOut(p, both, t, out target, out float way) && way <= WALK_SPEED * threat[7] / 1000f;
-                if (walk) leave = threat;
-            }
-            if (!walk && leave != null) walk = TryWalkOut(p, ground, t, out target, out _);
-            if (walk)
-            {
-                var screen = ToScreen(_gc, target, player);
-                if (screen != Vector2.Zero)
-                {
-                    moveCursor(screen);
-                    skills.UseSkill("Move", true);
-                    if (!_walkingOut)
-                    {
-                        _walkingOut = true;
-                        recorder?.Event("walk_out_start", new { zone = Describe(leave), from = P(p), to = P(target) });
-                    }
-                    return true;
+                    recorder?.Event("dodge_no_way", new { zone = Describe(why), at = P(p) });
                 }
             }
 
@@ -303,6 +354,10 @@ namespace CombatAgent.Features.Dodge
 
             var ground = new List<float[]>();
             foreach (var z in zones)
+                if (Wanted(z, s) && IsBoss(z) && z[0] != 2f && !Lasting(z) && !RollThrough(z) && z[7] >= -Spread(z) &&
+                    z[7] < HOLD_MS && !Inside(z, p, 0f) && Inside(z, p + Dir(p, target) * _move.Walk * 0.5f, s.Tuning.SafetyMargin.Value))
+                    return p;    // wait outside until it has landed
+            foreach (var z in zones)
                 if (Wanted(z, s) && (z[0] == 2f || Lasting(z)) && (IsBoss(z) || s.Tuning.RestSteerAroundGround.Value) && !Inside(z, p, 0f))
                     ground.Add(z);
             if (ground.Count == 0) return target;
@@ -318,12 +373,15 @@ namespace CombatAgent.Features.Dodge
                 {
                     var q = p + d * t;
                     foreach (var z in ground)
-                        if (Inside(z, q, margin)) return true;
+                        if (Inside(Moved(z, t / _move.Walk * 1000f), q, margin)) return true;
                 }
                 return s.Tuning.CheckWalls.Value && !Walkable(p, p + d * look);
             }
 
             if (!Blocked(dir)) return target;
+            // Something growing or coming this way: let it pass.
+            foreach (var z in ground)
+                if (Inside(Moved(z, 400f), p + dir * 5f, margin) && !ReferenceEquals(Moved(z, 400f), z)) return p;
             for (int k = 1; k <= 6; k++)
             {
                 foreach (int sign in new[] { 1, -1 })
@@ -337,52 +395,174 @@ namespace CombatAgent.Features.Dodge
 
         // ---------------------------------------------------------------- rolling
 
-        // anyGround: landing on dangerous ground is accepted (attacks about to land never are).
-        private bool TryFindRoll(Vector2 p, List<float[]> zones, float[] threat, global::CombatAgent.Settings.DodgeTuningSettings s,
-                                 bool anyGround, out Vector2 landing)
+        private enum MoveKind { Stay, Walk, Roll }
+
+        // Where the character is ms after deciding.
+        private Vector2 At(Vector2 p, Vector2 dir, MoveKind k, float ms)
         {
-            landing = default;
-            float dist = s.RollDistance.Value;
-            float margin = s.SafetyMargin.Value;
-            float bestExit = float.MaxValue;
-            float bestClear = float.MinValue;
-            bool found = false;
+            ms -= _move.StartMs;
+            if (k == MoveKind.Stay || ms <= 0) return p;
+            if (k == MoveKind.Walk) return p + dir * (_move.Walk * ms / 1000f);
+            float half = _move.RollMs * 0.5f;
+            float way = ms < half ? ms / half * 0.78f : ms < _move.RollMs ? 0.78f + (ms / half - 1f) * 0.22f : 1f;
+            return p + dir * (_move.RollDist * way);
+        }
 
-            for (int i = 0; i < DIRECTIONS; i++)
+        // What a choice is expected to cost: 1 = one hit for sure. Hit times are never exact, so every
+        // attack counts over its whole possible time, as the part of it that would hit.
+        private float Cost(Vector2 p, Vector2 dir, MoveKind k, List<(float[] z, float weight)> timed, List<float[]> ground, float margin)
+        {
+            float cost = 0f;
+            var avoids = S.Tuning.RollAvoids.Value;
+            foreach (var (z, w) in timed)
             {
-                float a = 2f * MathF.PI * i / DIRECTIONS;
-                var dir = new Vector2(MathF.Cos(a), MathF.Sin(a));
-                var land = p + dir * dist;
-
-                // Through a strike or projectile any direction works, as long as nothing else is there.
-                if (!(anyGround && RollThrough(threat)) && Inside(threat, land, margin)) continue;
-                if (s.CheckWalls.Value && !Walkable(p, land)) continue;
-
-                bool bad = false;
-                foreach (var z in zones)
+                float spread = Spread(z);
+                int n = 0;
+                float hit = 0f;
+                for (int i = -2; i <= 2; i++)
                 {
-                    if (z == null || z.Length < 12 || ReferenceEquals(z, threat)) continue;
-                    // Ground, and attacks that land within the next 2 s, must not be rolled into.
-                    if ((z[0] == 2f ? !anyGround : z[7] < 2000f) && Inside(z, land, margin)) { bad = true; break; }
+                    float at = z[7] + spread * i / 2f;
+                    if (at < 0f) continue;
+                    n++;
+                    bool avoided = k == MoveKind.Roll && at >= _move.StartMs && at <= _move.StartMs + _move.RollMs * 0.5f &&
+                                   (avoids == "All hits" || (avoids != "Nothing" && RollThrough(z)));
+                    if (avoided) continue;
+                    var q = At(p, dir, k, at);
+                    if (Inside(z, q, 0f)) hit += 0.85f + 0.15f * Math.Min(1f, Depth(z, q) / 30f);    // closer to the edge is a little better
+                    else if (Inside(z, q, margin)) hit += EDGE_COST;
                 }
-                if (bad) continue;
-
-                // Shortest way out: how far along this direction until outside the threat.
-                float exit = dist + 1f;
-                for (float t = 0f; t <= dist; t += 1f)
-                {
-                    if (!Inside(threat, p + dir * t, margin)) { exit = t; break; }
-                }
-                float clear = Clearance(zones, land);
-                if (exit < bestExit - 0.5f || (MathF.Abs(exit - bestExit) <= 0.5f && clear > bestClear))
-                {
-                    bestExit = exit;
-                    bestClear = clear;
-                    landing = land;
-                    found = true;
-                }
+                if (n > 0) cost += w * hit / n;
             }
-            return found;
+            for (float at = 100f; at <= GROUND_LOOK_MS; at += 100f)
+            {
+                var q = At(p, dir, k, at);
+                foreach (var z in ground)
+                    if (Inside(Moved(z, at), q, margin)) { cost += GROUND_COST; break; }
+            }
+            return cost;
+        }
+
+        // Ground hazards that grow, shrink or wander (tornadoes, rings), at - ms from now. Fields 17-19: growth
+        // of the radius and speed of the centre, grid units per second.
+        private static float[] Moved(float[] z, float at)
+        {
+            if (z.Length < 20 || (z[17] == 0f && z[18] == 0f && z[19] == 0f)) return z;
+            var m = (float[])z.Clone();
+            float s = at / 1000f;
+            m[1] += z[18] * s;
+            m[2] += z[19] * s;
+            m[3] = Math.Max(0f, z[3] + z[17] * s);
+            if (z[14] > 0f) m[14] = Math.Max(0f, z[14] + z[17] * s);
+            return m;
+        }
+
+        // How far inside the edge of a zone q is.
+        private static float Depth(float[] z, Vector2 q)
+        {
+            var v = q - new Vector2(z[1], z[2]);
+            return Math.Max(0f, z[3] - (z[0] == 1f ? MathF.Abs(v.X * z[5] - v.Y * z[4]) : v.Length()));
+        }
+
+        // How far the learned hit time of an attack usually is off (EffectZones, field 16).
+        private static float Spread(float[] z) => Math.Clamp(z.Length > 16 ? z[16] : 60f, 60f, 350f);
+
+        private static bool IsBusy(Entity player)
+        {
+            try { return player.TryGetComponent<Actor>(out var actor) && actor.Action.HasFlag(ActionFlags.UsingAbility); }
+            catch { return false; }
+        }
+
+        // Every character moves differently (movement speed, chill, Blink, roll distance). So both are
+        // measured while playing: start values are those of a character without any bonus.
+        private sealed class MoveStats
+        {
+            public float Walk = 37f;        // grid units per second
+            public float RollDist = 40f;    // grid units, whole roll
+            public float RollMs = 860f;
+            public float StartMs = 55f;     // key press to movement
+            private readonly Queue<float> _walks = new(), _dists = new(), _times = new();
+
+            public void AddWalk(float v) { Walk = Push(_walks, v, 7); }
+            public void AddRoll(float dist, float ms)
+            {
+                RollDist = Push(_dists, dist, 7);
+                RollMs = Math.Max(60f, Push(_times, ms, 7));
+            }
+            private static float Push(Queue<float> q, float v, int keep)
+            {
+                q.Enqueue(v);
+                while (q.Count > keep) q.Dequeue();
+                return q.OrderBy(x => x).ElementAt(q.Count / 2);
+            }
+        }
+
+        // Some skills (Eviscerate) only show the character somewhere else and put it back when they end or are
+        // cancelled; others (leaps, dashes) really move it. A roll out of the first kind starts where the skill
+        // started. Which kind a skill is gets learned from where the character is once it is over.
+        private Vector2 Where(Entity player) =>
+            _skill != null && _snapsBack.TryGetValue(_skill, out int n) && n > 0 ? _skillFrom : player.GridPos;
+
+        private void TrackSkill(Entity player, long now)
+        {
+            var pos = player.GridPos;
+            string skill = CurrentSkill(player);
+            if (skill != null && skill == _skill && now - _skillSeenMs < 500)
+            {
+                _skillFar = Math.Max(_skillFar, Vector2.Distance(pos, _skillFrom));
+                _skillSeenMs = now;
+                return;
+            }
+            if (_skill != null && now - _skillSeenMs < 200 && _skillFar >= SNAP_MIN_DIST)
+            {
+                bool back = Vector2.Distance(pos, _skillFrom) < _skillFar * 0.35f;
+                _snapsBack.TryGetValue(_skill, out int n);
+                _snapsBack[_skill] = Math.Clamp(n + (back ? 1 : -1), -3, 3);
+            }
+            _skill = skill;
+            _skillFrom = pos;
+            _skillFar = 0f;
+            _skillSeenMs = now;
+        }
+
+        // The skill in use, or null. The dodge roll does not count.
+        private static string CurrentSkill(Entity player)
+        {
+            try
+            {
+                if (!player.TryGetComponent<Actor>(out var actor) || !actor.Action.HasFlag(ActionFlags.UsingAbility)) return null;
+                var name = actor.CurrentAction?.Skill?.InternalName;
+                return string.IsNullOrEmpty(name) || name.Contains("dodge_roll", StringComparison.OrdinalIgnoreCase) ? null : name;
+            }
+            catch { return null; }
+        }
+
+        private void Measure(Entity player, SkillHandler skills, long now, bool rolling)
+        {
+            var p = Where(player);
+            // Roll: from its first to its last moment. Shorter than 10: stopped by a wall or a monster.
+            // Only dodge rolls: the roll a sprint starts with goes farther.
+            if (rolling && !_wasRolling) { _rollStartPos = _tickPos; _rollStartMs = now; _rollIsDodge = now - _lastRollMs < ROLL_START_MS + 100; }
+            if (!rolling && _wasRolling && _rollIsDodge && now - _rollStartMs < 1500)
+            {
+                float d = Vector2.Distance(_rollStartPos, p);
+                if (d is > 10f and < 90f) _move.AddRoll(d, now - _rollStartMs);
+            }
+            _wasRolling = rolling;
+            _tickPos = p;
+
+            // Walking speed: nothing but walking for a moment (no skill, roll or sprint).
+            if (rolling || skills.IsSprinting || IsBusy(player) || now - _lastPosMs > 400)
+            {
+                _lastPos = p;
+                _lastPosMs = now;
+            }
+            else if (now - _lastPosMs >= 120)
+            {
+                float v = Vector2.Distance(p, _lastPos) / (now - _lastPosMs) * 1000f;
+                if (v is > 12f and < 110f) _move.AddWalk(v);
+                _lastPos = p;
+                _lastPosMs = now;
+            }
         }
 
         private void DoRoll(Entity player, SkillHandler skills, global::CombatAgent.Features.Recording.CombatRecorder recorder, long now)
@@ -397,6 +577,7 @@ namespace CombatAgent.Features.Dodge
             _beforeRollMs = _lastRollMs;
             _lastRollMs = now;
             _startPending = true;
+            _rollFromBusy = IsBusy(player);
             try { _notifyDodge?.Invoke(_pendingFrom.X, _pendingFrom.Y); } catch { _notifyDodge = null; }
 
             _awaitResult = true;
@@ -413,14 +594,73 @@ namespace CombatAgent.Features.Dodge
         private void CheckStarted(long now, Func<bool> isRolling, global::CombatAgent.Features.Recording.CombatRecorder recorder)
         {
             if (!_startPending || isRolling == null) return;
-            if (isRolling()) { _startPending = false; _notStarted = 0; return; }
+            bool jumped = Vector2.Distance(Where(_gc.Player), _rollFrom) > 15f;    // Blink has no roll animation
+            if (isRolling() || jumped)
+            {
+                if (jumped && !isRolling()) _move.AddRoll(Vector2.Distance(Where(_gc.Player), _rollFrom), 60f);
+                _startPending = false;
+                _notStarted = 0;
+                if (_rollFromBusy) NoteStuck(now, -1);
+                return;
+            }
             if (now - _lastRollMs < ROLL_START_MS) return;
             _startPending = false;
-            // Never seen rolling, time after time: it cannot be told then, so count the rolls as usual.
-            if (++_notStarted > MAX_NOT_STARTED) return;
             _awaitResult = false;
             _lastRollMs = _beforeRollMs;
+            // A few quick tries (a leap or cast that cannot be cancelled). Then it is something longer: Blink on
+            // cooldown, or a character that cannot roll at all. Walk instead, and only try again now and then.
+            if (IsBusy(_gc.Player)) NoteStuck(now, 1);
+            else if (++_notStarted >= QUICK_TRIES)
+                _rollBackoffUntil = now + Math.Min(10000, 500L << Math.Min(5, _notStarted - QUICK_TRIES));
             recorder?.Event("dodge_not_started", new { zone = _rollWhy });
+        }
+
+        // Some skills (leaps, long casts) cannot be cut short by a roll. Which ones is learned: every roll that
+        // was ignored during a skill counts against it, every one that worked counts for it.
+        private void NoteStuck(long now, int step)
+        {
+            if (_lastPress == null || now - _lastPressMs > 3000) return;
+            _stuck.TryGetValue(_lastPress, out int n);
+            _stuck[_lastPress] = Math.Clamp(n + step, 0, 5);
+        }
+
+        // Told by the routine for every skill it presses.
+        public void Pressed(string skill)
+        {
+            _lastPress = skill;
+            _lastPressMs = Environment.TickCount64;
+            _holdSinceMs = 0;
+        }
+
+        // True: do not start this skill now. It cannot be cancelled, and something worth dodging lands here or
+        // at its target before it is over. Never for longer than HOLD_SKILL_MAX_MS.
+        public bool ShouldWait(string skill, long castMs, Vector2 target)
+        {
+            long now = Environment.TickCount64;
+            if (!_stuck.TryGetValue(skill, out int n) || n < 2 || _gc?.Player == null ||
+                !LandsSoon((int)Math.Clamp(castMs + 300, 500, 1500), _gc.Player.GridPos, target))
+            {
+                _holdSinceMs = 0;
+                return false;
+            }
+            if (_holdSinceMs == 0) _holdSinceMs = now;
+            return now - _holdSinceMs < HOLD_SKILL_MAX_MS;
+        }
+
+        // Any hit, even a small one, can knock a sprinting character down: no sprint toward one.
+        public bool HitAhead(Vector2 p, Vector2 target)
+        {
+            var s = S;
+            var zones = s == null ? null : Zones();
+            if (zones == null) return false;
+            var dir = Dir(p, target);
+            foreach (var z in zones)
+            {
+                if (!Wanted(z, s) || z[0] == 2f || Lasting(z) || z[7] < 0f || z[7] > SPRINT_LOOK_MS) continue;
+                for (float d = 0f; d <= 60f; d += 15f)
+                    if (Inside(z, p + dir * d, 0f)) return true;
+            }
+            return false;
         }
 
         private void CheckResult(Entity player, long now, global::CombatAgent.Features.Recording.CombatRecorder recorder)
@@ -434,43 +674,12 @@ namespace CombatAgent.Features.Dodge
                 zone = _rollWhy,
                 dropPct = MathF.Round(dropPct, 1),
                 hit = dropPct >= RESULT_HIT_PCT,
-                moved = MathF.Round(Vector2.Distance(_rollFrom, player.GridPos), 1),
+                moved = MathF.Round(Vector2.Distance(_rollFrom, Where(player)), 1),
                 planned = MathF.Round(Vector2.Distance(_rollFrom, _rollTo), 1),
             });
         }
 
         // ---------------------------------------------------------------- walking out
-
-        // way: grid units to walk until outside every given zone.
-        private bool TryWalkOut(Vector2 p, List<float[]> zones, global::CombatAgent.Settings.DodgeTuningSettings s,
-                                out Vector2 target, out float way)
-        {
-            target = default;
-            float margin = s.SafetyMargin.Value;
-            float best = float.MaxValue;
-
-            for (int i = 0; i < DIRECTIONS; i++)
-            {
-                float a = 2f * MathF.PI * i / DIRECTIONS;
-                var dir = new Vector2(MathF.Cos(a), MathF.Sin(a));
-                for (float t = 2f; t <= MAX_WALK_OUT; t += 2f)
-                {
-                    var q = p + dir * t;
-                    bool inside = false;
-                    foreach (var z in zones)
-                        if (Inside(z, q, margin)) { inside = true; break; }
-                    if (inside) continue;
-                    if (t < best && (!s.CheckWalls.Value || Walkable(p, q)))
-                    {
-                        best = t;
-                        target = p + dir * (t + margin);
-                    }
-                    break;
-                }
-            }
-            way = best;
-            return best < float.MaxValue;
-        }
 
         private void EndWalkOut(global::CombatAgent.Features.Recording.CombatRecorder recorder, string why)
         {
@@ -548,7 +757,8 @@ namespace CombatAgent.Features.Dodge
             return true;
         }
 
-        private int[][] PathingMap()
+        // The game's walkable map (0 = blocked), also used to find ways around walls.
+        public int[][] PathingMap()
         {
             try
             {

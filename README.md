@@ -108,14 +108,41 @@ How it dodges:
 | Danger | What it does |
 | --- | --- |
 | Strikes, projectiles | Rolls through them just before they land (the first part of a roll avoids them) |
-| Slams, explosions, mortars | Leaves the area before it lands |
+| Slams, explosions, mortars | Leaves the area before it lands: walks if that is fast enough, rolls if not |
 | Ring attacks (learned) | Rolls or walks into the safe middle |
+| Tornadoes, growing pools | Goes where they will not be |
 | Beams, breath, flurries | Boss: walks out and stays out until they end |
 | Bombs and beacons with a fuse | Leaves before they go off |
 | Orbs that chase you | Boss: walks away from slow ones; rolls away from faster ones just before they arrive |
 | Too fast, or the whole arena | Nothing: cannot be dodged |
 
+It works with any character: walking speed and roll distance are measured while you play. If rolling does not
+work (Unwavering Stance, Blink on cooldown) it walks. **Fine Tuning > Roll Avoids** tells it about items and
+keystones that change what a roll avoids.
+
+Skills that a roll cannot cut short (leaps, long casts) are noticed and not started right before an attack
+lands. There is no sprint into an attack or near living monsters (a hit knocks a sprinting character down), and a hit that would take half of the life you have left is always
+worth dodging.
+
 If the game ignores the dodge key (in the middle of a leap, stunned), it tries again until the attack has landed.
+
+## Settings
+
+The menus only show what you really choose: keys, profile, what to dodge, and which monsters are in range.
+Calibration is behind **More Settings** in each section and does not have to be changed. Walking speed, roll
+distance, cast times and when a sprint is worth it are measured while you play. A few rarely used values
+(monster density, target health, use with open panels) are only in the settings file.
+
+**Targeting > Whole Screen** (on by default) looks for targets everywhere on the screen, at any zoom. Monsters
+close by always come first. Off: only within **Max Target Range**.
+
+**Targeting > Walk Around Walls** (on by default) finds the way to monsters on the screen that stand behind
+walls when nothing is in sight. It only walks there; attacks start once they are in sight. The same path search
+leads around pits on the way to visible monsters.
+
+**Targeting > Ignore Normal Monsters** skips white monsters, except packs of at least **Attack Normal Packs
+From** monsters. A pack that was started is finished. Magic, rare and unique monsters are always attacked, and
+so are monsters of league mechanics (**Always Attack League Monsters**: Abyss, Breach, Ritual, strongboxes, ...).
 
 ## How to write a rule
 

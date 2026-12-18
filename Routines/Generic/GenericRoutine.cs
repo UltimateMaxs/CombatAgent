@@ -33,6 +33,7 @@ namespace CombatAgent.Routines.Generic
         private readonly ProfileManager _profileManager;
         private readonly LineOfSight _lineOfSight;
         private readonly DangerAvoider _avoider;
+        private string _holdLogged;
 
         private CombatContext _combatContext;
         private string _currentAreaName;
@@ -115,6 +116,9 @@ namespace CombatAgent.Routines.Generic
 
         // Combat > Wait For Dodge Roll: longest wait for a roll to end before pressing anyway.
         private const long DODGE_WAIT_MAX_MS = 1000;
+        private const long ROLL_TAIL_AFTER_MS = 120;     // a little after the locked half, so the press is not lost
+        private const long ROLL_TAIL_START_MS = 400;     // longest wait for a skill pressed in the second half
+        private const float SPRINT_FROM_WALK_S = 1.2f;   // shorter walks are faster without the roll a sprint starts with
         private long _dodgeWaitSinceMs;
 
         // Pause after a press before the approach walk may start (lets the press register).
@@ -557,6 +561,7 @@ namespace CombatAgent.Routines.Generic
             if (result != null && _walking)
             {
                 _walking = false;
+                NoteFireDistance(result.Value.skillName);
                 recorder?.Event("walk_end", new { reason = "rule", skill = result.Value.skillName });
             }
 
@@ -636,7 +641,7 @@ namespace CombatAgent.Routines.Generic
 
             // A press during a dodge roll is lost or queued behind it: end any sprint and wait for
             // the roll to finish (at most DODGE_WAIT_MAX_MS, in case the roll cannot be read).
-            if (CombatAgent.Instance.Settings.Combat.WaitForDodgeRoll.Value && PlayerIsDodgeRolling())
+            if (CombatAgent.Instance.Settings.Combat.WaitForDodgeRoll.Value && RollStillLocks())
             {
                 SkillHandler.StopSprint("cast");
                 long nowMs = Environment.TickCount64;
@@ -649,6 +654,15 @@ namespace CombatAgent.Routines.Generic
             }
             _dodgeWaitSinceMs = 0;
 
+            // A skill that no roll can cut short is not started right before an attack lands (Settings > Dodge).
+            if (!continuing && _avoider.ShouldWait(skillName, CastMaxMs(skillName), aim.GridPos))
+            {
+                if (_holdLogged != skillName) recorder?.Event("hold_skill", new { skill = skillName });
+                _holdLogged = skillName;
+                return;
+            }
+            _holdLogged = null;
+
             CombatRenderer.LastSkillUsed = skillName;
             SkillMonitor.TrackUse(skill);
             // Never press a skill with the sprint key still down.
@@ -656,6 +670,7 @@ namespace CombatAgent.Routines.Generic
             SkillHandler.UseSkill(skillName);
             if (!continuing)
             {
+                _avoider.Pressed(skillName);
                 var pc = new PendingCast
                 {
                     Skill = skillName,
@@ -728,6 +743,155 @@ namespace CombatAgent.Routines.Generic
             return true;
         }
 
+        // ---- Ways around walls (Settings > Targeting > Walk Around Walls) ----
+
+        private const float PATH_MAX = 300f;            // longest way, grid units of walking
+        private const float PATH_AHEAD = 45f;           // the cursor goes at most this far ahead
+        private const long PATH_EVERY_MS = 250;
+        private const long PATH_STUCK_MS = 1500;        // no progress for this long: a closed door or similar ...
+        private const long PATH_SKIP_MS = 8000;         // ... so leave that monster alone for a while
+        private const float PATH_KEEP = 30f;            // another monster has to be this much closer to change over
+        private readonly PathFinder _paths = new();
+        private readonly Dictionary<uint, long> _pathSkip = new();
+        private long _pathMs, _pathProgressMs, _guideMs;
+        private Vector2 _pathNext, _pathProgressAt;
+        private float _pathLength;
+        private uint _pathTarget;
+        private bool _pathOk;
+
+        // The next point of the way, or the goal itself when the straight line is free (or no way is known).
+        private Vector2 WayTo(Vector2 from, Vector2 goal)
+        {
+            if (CombatAgent.Instance?.Settings?.Targeting?.WalkAroundWalls?.Value != true) return goal;
+            var map = _avoider.PathingMap();
+            if (map == null || PathFinder.StraightFree(map, from, goal)) { _wayOk = false; return goal; }
+            long now = Environment.TickCount64;
+            if (now - _wayMs >= PATH_EVERY_MS || Vector2.Distance(goal, _wayGoal) > 10f)
+            {
+                _wayMs = now;
+                _wayGoal = goal;
+                _paths.Search(map, from, PATH_MAX);
+                _wayOk = _paths.TryNext(from, goal, PATH_AHEAD, out _wayNext);
+            }
+            return _wayOk ? _wayNext : goal;
+        }
+
+        private long _wayMs;
+        private bool _wayOk;
+        private Vector2 _wayGoal, _wayNext;
+
+        // Nothing in sight: the way to the monster behind a wall that is the shortest walk away.
+        protected override bool TryGuide(out Vector2 screen, out bool far)
+        {
+            screen = default;
+            far = false;
+            var player = GameController?.Player;
+            var blocked = _targetSelector.Blocked;
+            if (player == null || blocked.Count == 0)
+            {
+                EndPath("none_left");
+                return false;
+            }
+
+            var p = player.GridPos;
+            long now = Environment.TickCount64;
+            if (now - _pathMs >= PATH_EVERY_MS)
+            {
+                _pathMs = now;
+                var map = _avoider.PathingMap();
+                if (map == null) return false;
+                _paths.Search(map, p, PATH_MAX);
+
+                Entity best = null;
+                float bestScore = float.MaxValue, bestLength = 0f;
+                foreach (var e in blocked)
+                {
+                    if (_pathSkip.TryGetValue(e.Id, out long until) && now < until) continue;
+                    if (!_paths.TryLength(e.GridPos, out float length)) continue;
+                    float score = length - (e.Id == _pathTarget ? PATH_KEEP : 0f);
+                    if (score >= bestScore) continue;
+                    best = e;
+                    bestScore = score;
+                    bestLength = length;
+                }
+                _pathOk = best != null && _paths.TryNext(p, best.GridPos, PATH_AHEAD, out _pathNext);
+                if (_pathOk)
+                {
+                    if (best.Id != _pathTarget)
+                    {
+                        _pathTarget = best.Id;
+                        _pathProgressAt = p;
+                        _pathProgressMs = now;
+                        CombatAgent.Instance?.Recorder?.Event("path_start", new
+                        {
+                            way = MathF.Round(bestLength), direct = MathF.Round(Vector2.Distance(p, best.GridPos)),
+                        });
+                    }
+                    _pathLength = bestLength;
+                }
+            }
+            if (!_pathOk)
+            {
+                EndPath("no_way");
+                return false;
+            }
+
+            // Paused in between (key released, dodged, fought): start timing anew.
+            if (now - _guideMs > 400) { _pathProgressAt = p; _pathProgressMs = now; }
+            _guideMs = now;
+
+            // Not getting anywhere: something is in the way that the map does not know.
+            if (Vector2.Distance(p, _pathProgressAt) > 8f)
+            {
+                _pathProgressAt = p;
+                _pathProgressMs = now;
+            }
+            else if (now - _pathProgressMs > PATH_STUCK_MS)
+            {
+                if (_pathSkip.Count > 200) _pathSkip.Clear();
+                _pathSkip[_pathTarget] = now + PATH_SKIP_MS;
+                EndPath("stuck");
+                return false;
+            }
+
+            var to = _avoider.SteerAround(p, _pathNext);
+            screen = DangerAvoider.ToScreen(GameController, to, player);
+            if (screen == Vector2.Zero) return false;
+            far = _pathLength >= _avoider.WalkSpeed * SPRINT_FROM_WALK_S && !_avoider.HitAhead(p, _pathNext);
+            return true;
+        }
+
+        private void EndPath(string why)
+        {
+            if (_pathTarget == 0) return;
+            _pathTarget = 0;
+            _pathOk = false;
+            CombatAgent.Instance?.Recorder?.Event("path_end", new { reason = why });
+        }
+
+        // Which skills fire first after a walk, and from how far (melee near, ranged far).
+        private readonly Queue<(string skill, float dist)> _fireDistances = new();
+
+        private void NoteFireDistance(string skill)
+        {
+            var target = _combatContext?.LogicalTarget;
+            var player = GameController?.Player;
+            if (target == null || player == null) return;
+            _fireDistances.Enqueue((skill, Vector2.Distance(player.GridPos, target.GridPos)));
+            while (_fireDistances.Count > 12) _fireDistances.Dequeue();
+        }
+
+        // The usual distance of the one that reaches farthest, of those used at least twice lately.
+        private float FireDistance(float start)
+        {
+            foreach (var g in _fireDistances.GroupBy(x => x.skill))
+            {
+                var d = g.Select(x => x.dist).OrderBy(x => x).ToList();
+                if (d.Count >= 2) start = Math.Max(start, d[(d.Count - 1) / 2]);
+            }
+            return start;
+        }
+
         private void WalkTowardTarget()
         {
             var combat = CombatAgent.Instance?.Settings?.Combat;
@@ -751,8 +915,10 @@ namespace CombatAgent.Routines.Generic
                 return;
             }
 
+            // Visible, but not to be reached in a straight line (a pit, a ledge): walk around it.
+            var goal = WayTo(player.GridPos, target.GridPos);
             // Steer around dangerous ground on the way (Settings > Dodge > Steer Around Ground).
-            var walkTo = _avoider.SteerAround(player.GridPos, target.GridPos);
+            var walkTo = _avoider.SteerAround(player.GridPos, goal);
             var screen = walkTo == target.GridPos
                 ? GameController.IngameState.Camera.WorldToScreen(target.Pos)
                 : DangerAvoider.ToScreen(GameController, walkTo, player);
@@ -764,9 +930,12 @@ namespace CombatAgent.Routines.Generic
             }
             MoveCursor(screen);
             SkillHandler.UseSkill("Move", true);
-            // Long approach: sprint. A sprint already running is kept until the target is in
-            // range or a skill is pressed, even once the distance drops below the minimum.
-            if (dist >= combat.SprintMinDistance.Value)
+            // Long approach: sprint, if it gets there sooner. Every sprint starts with a dodge roll of almost a
+            // second, so this depends on the walking speed and on how close the skills have to get.
+            // Never into an attack: a hit can knock a sprinting character down.
+            if (_avoider.HitAhead(player.GridPos, goal))
+                SkillHandler.StopSprint("danger");
+            else if (dist - FireDistance(combat.ApproachStopDistance.Value) >= _avoider.WalkSpeed * SPRINT_FROM_WALK_S)
                 SkillHandler.Sprint("approach", dist);
         }
 
@@ -895,6 +1064,22 @@ namespace CombatAgent.Routines.Generic
         // Walking on after a kill waits for this. A dodge roll is not waited for: a sprint starts with one.
         protected override bool MidSkill() => IsPlayerUsingAbility() && !PlayerIsDodgeRolling();
 
+        // The first half of a dodge roll cannot be cut short. Its slow second half can: a skill pressed there
+        // starts right away, which saves up to 0.2 s after every roll.
+        private long _rollLockedMs;
+        private bool RollStillLocks()
+        {
+            if (!PlayerIsDodgeRolling()) return false;
+            long now = Environment.TickCount64;
+            try
+            {
+                if (GameController.Player.TryGetComponent<Actor>(out var actor) && actor.Action.HasFlag(ActionFlags.DodgeRoll))
+                    _rollLockedMs = now;
+            }
+            catch { }
+            return now - _rollLockedMs < ROLL_TAIL_AFTER_MS;
+        }
+
         // True while the player's current action is a dodge roll.
         private bool PlayerIsDodgeRolling()
         {
@@ -1000,7 +1185,10 @@ namespace CombatAgent.Routines.Generic
         private bool IsFreeToCast()
         {
             var elapsed = Environment.TickCount64 - _pressTimestamp;
-            var acting = IsPlayerUsingAbility();
+            // Pressed during the end of a dodge roll: the roll is not the cast, give the skill time to start.
+            bool rollTail = PlayerIsDodgeRolling();
+            if (!_animationStarted && rollTail && elapsed < ROLL_TAIL_START_MS) return false;
+            var acting = !rollTail && IsPlayerUsingAbility();
 
             if (!_animationStarted)
             {

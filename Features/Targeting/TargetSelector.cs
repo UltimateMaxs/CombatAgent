@@ -4,6 +4,7 @@ using System.Linq;
 using System.Numerics;
 using ExileCore2;
 using ExileCore2.PoEMemory.MemoryObjects;
+using ExileCore2.Shared.Enums;
 using CombatAgent.Core.Events;
 using CombatAgent.Core.Events.Events;
 using CombatAgent.Features.Targeting.EntityInformation;
@@ -27,6 +28,13 @@ namespace CombatAgent.Features.Targeting
         private float _targetSwitchCooldown;
         private float _minWeightDifferenceForSwitch;
         private float _maxTargetDistance = 100f;
+
+        // Whole Screen: everything closer than Max Target Range as before, plus whatever the camera shows.
+        private const float ScreenReach = 200f;         // grid units: the game does not send monsters much farther away
+        private const float ScreenEdge = 0.03f;         // share of the window left out at the left, right and top ...
+        private const float ScreenBottom = 0.16f;       // ... and at the bottom, where the skill bar and globes are
+        private bool _wholeScreen;
+        private float _nearRange = 100f;
         private bool _prioritizeCurrentTarget = true;
         private bool _enableClustering = true;
 
@@ -66,13 +74,15 @@ namespace CombatAgent.Features.Targeting
             _minWeightDifferenceForSwitch = targeting.TargetSwitchThreshold;
             _targetSwitchCooldown = targeting.TargetSwitchCooldown;
             _prioritizeCurrentTarget = targeting.PrioritizeCurrentTarget;
-            _maxTargetDistance = targeting.MaxTargetRange;
+            _nearRange = targeting.MaxTargetRange;
+            _wholeScreen = targeting.WholeScreen.Value;
+            _maxTargetDistance = _wholeScreen ? Math.Max(_nearRange, ScreenReach) : _nearRange;
 
             var densitySettings = CombatAgent.Instance.Settings.Targeting.Density;
             _baseClusterBonus = densitySettings.BaseClusterBonus;
             _maxClusterBonus = densitySettings.MaxClusterBonus;
 
-            _entityScanner.SetScanRange(CombatAgent.Instance.Settings.Targeting.ScanRadius);
+            _entityScanner.SetScanRange(Math.Max(CombatAgent.Instance.Settings.Targeting.ScanRadius, _maxTargetDistance));
             _densityAnalyzer.Configure(
                 densitySettings.ClusterRadius,
                 densitySettings.MinClusterSize,
@@ -112,9 +122,13 @@ namespace CombatAgent.Features.Targeting
                 // One list, filled once, shared by all three consumers. Previously this
                 // was materialised three times per tick.
                 _entityScanner.GetEntitiesInRange(_maxTargetDistance, _candidates);
+                if (_wholeScreen) DropOffScreen(playerPos);
 
                 _priorityCalculator.UpdatePriorities(_candidates);
                 _densityAnalyzer.Update(_candidates);
+
+                DropIgnoredNormals();
+                CollectBlocked();
 
                 UpdateTargetSelection(playerPos);
             }
@@ -122,6 +136,72 @@ namespace CombatAgent.Features.Targeting
             {
                 DebugWindow.LogError($"[TargetSelector] Error during update: {ex.Message}");
             }
+        }
+
+        private void DropOffScreen(Vector2 playerPos)
+        {
+            _candidates.RemoveAll(e => Vector2.Distance(playerPos, e.GridPos) > _nearRange && !IsOnScreen(e));
+            if (_currentTarget != null && _currentTarget.IsValid &&
+                Vector2.Distance(playerPos, _currentTarget.GridPos) > _nearRange && !IsOnScreen(_currentTarget))
+                HandleTargetLost();
+        }
+
+        private bool IsOnScreen(Entity entity)
+        {
+            try
+            {
+                var window = _gameController.Window.GetWindowRectangleTimeCache;
+                var at = _gameController.IngameState.Camera.WorldToScreen(entity.Pos);
+                return at.X > window.Width * ScreenEdge && at.X < window.Width * (1f - ScreenEdge) &&
+                       at.Y > window.Height * ScreenEdge && at.Y < window.Height * (1f - ScreenBottom);
+            }
+            catch { return false; }
+        }
+
+        // Monsters on the screen that would be targets but stand behind something. Never attacked, only
+        // walked to (Walk Around Walls).
+        private readonly List<Entity> _blocked = new();
+        public IReadOnlyList<Entity> Blocked => _blocked;
+
+        private void CollectBlocked()
+        {
+            _blocked.Clear();
+            if (!CombatAgent.Instance.Settings.Targeting.WalkAroundWalls.Value) return;
+            foreach (var e in _candidates)
+            {
+                if (_entityScanner.GetEntityLineOfSight(e) != false) continue;
+                if (e.IsValid && e.IsAlive && e.IsTargetable && !e.IsHidden && IsOnScreen(e)) _blocked.Add(e);
+            }
+        }
+
+        private readonly PackFilter _packFilter = new();
+
+        // Settings > Targeting > Ignore Normal Monsters. After the priority and density updates, so ignored
+        // monsters still count as neighbours there.
+        private void DropIgnoredNormals()
+        {
+            var targeting = CombatAgent.Instance.Settings.Targeting;
+            if (!targeting.IgnoreNormalMonsters.Value || _candidates.Count == 0) return;
+
+            var ids = new uint[_candidates.Count];
+            var positions = new Vector2[_candidates.Count];
+            var normal = new bool[_candidates.Count];
+            for (int i = 0; i < _candidates.Count; i++)
+            {
+                ids[i] = _candidates[i].Id;
+                positions[i] = _candidates[i].GridPos;
+                normal[i] = _candidates[i].Rarity == MonsterRarity.White &&
+                            !(targeting.AlwaysLeagueMonsters.Value && LeagueMonsters.Is(_candidates[i]));
+            }
+
+            var allowed = _packFilter.Allowed(ids, positions, normal, targeting.MinNormalPack.Value);
+            int kept = 0;
+            for (int i = 0; i < _candidates.Count; i++)
+            {
+                if (allowed[i]) _candidates[kept++] = _candidates[i];
+                else if (ReferenceEquals(_candidates[i], _currentTarget)) HandleTargetLost();
+            }
+            _candidates.RemoveRange(kept, _candidates.Count - kept);
         }
 
         private void UpdateTargetSelection(Vector2 playerPos)
@@ -282,6 +362,11 @@ namespace CombatAgent.Features.Targeting
             // PrioritizeCurrentTarget off = always take the highest weight.
             if (!_prioritizeCurrentTarget) return true;
 
+            // On the way to something far away, and something closer shows up: take that first.
+            var player = _gameController.Player.GridPos;
+            if (Vector2.Distance(player, _currentTarget.GridPos) > _nearRange &&
+                Vector2.Distance(player, newTarget.GridPos) <= _nearRange) return true;
+
             // newWeight is reused from FindBestTarget rather than recomputed.
             var currentWeight = CalculateFinalWeight(_currentTarget);
             if (float.IsNegativeInfinity(currentWeight)) return true;
@@ -374,6 +459,9 @@ namespace CombatAgent.Features.Targeting
             }
 
             _candidates.Clear();
+            _blocked.Clear();
+            _packFilter.Clear();
+            LeagueMonsters.Clear();
             _entityScanner.Clear();
             _priorityCalculator.Clear();
             _densityAnalyzer.Clear();
