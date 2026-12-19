@@ -142,7 +142,8 @@ leads around pits on the way to visible monsters.
 
 **Targeting > Ignore Normal Monsters** skips white monsters, except packs of at least **Attack Normal Packs
 From** monsters. A pack that was started is finished. Magic, rare and unique monsters are always attacked, and
-so are monsters of league mechanics (**Always Attack League Monsters**: Abyss, Breach, Ritual, strongboxes, ...).
+so are monsters of league mechanics (**Always Attack League Monsters**: Abyss, Breach, Ritual, strongboxes, ...)
+and all monsters close to a Conquerors supply chest that is still shut, because its guards are ordinary monsters.
 
 ## How to write a rule
 

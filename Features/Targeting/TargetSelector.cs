@@ -175,13 +175,19 @@ namespace CombatAgent.Features.Targeting
         }
 
         private readonly PackFilter _packFilter = new();
+        private readonly SupplyChests _supplyChests = new();
 
         // Settings > Targeting > Ignore Normal Monsters. After the priority and density updates, so ignored
         // monsters still count as neighbours there.
         private void DropIgnoredNormals()
         {
             var targeting = CombatAgent.Instance.Settings.Targeting;
-            if (!targeting.IgnoreNormalMonsters.Value || _candidates.Count == 0) return;
+            if (!targeting.IgnoreNormalMonsters.Value) return;
+
+            // Also without monsters around: that is when the chest gets opened.
+            bool league = targeting.AlwaysLeagueMonsters.Value;
+            if (league) _supplyChests.Update(_gameController);
+            if (_candidates.Count == 0) return;
 
             var ids = new uint[_candidates.Count];
             var positions = new Vector2[_candidates.Count];
@@ -191,7 +197,7 @@ namespace CombatAgent.Features.Targeting
                 ids[i] = _candidates[i].Id;
                 positions[i] = _candidates[i].GridPos;
                 normal[i] = _candidates[i].Rarity == MonsterRarity.White &&
-                            !(targeting.AlwaysLeagueMonsters.Value && LeagueMonsters.Is(_candidates[i]));
+                            !(league && (LeagueMonsters.Is(_candidates[i]) || _supplyChests.IsGuarding(positions[i])));
             }
 
             var allowed = _packFilter.Allowed(ids, positions, normal, targeting.MinNormalPack.Value);

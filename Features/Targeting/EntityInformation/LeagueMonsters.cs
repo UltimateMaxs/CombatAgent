@@ -13,7 +13,7 @@ namespace CombatAgent.Features.Targeting.EntityInformation
     public static class LeagueMonsters
     {
         private static readonly Regex Paths = new(
-            @"/League[A-Z]|/Breach/|/Conquerors/|/EssenceMod|Strongbox",
+            @"/League[A-Z]|/Breach/|/Conquerors/|/Conquerors[A-Z]|/EssenceMod|Strongbox",
             RegexOptions.Compiled);
 
         private static readonly Regex BuffNames = new(
