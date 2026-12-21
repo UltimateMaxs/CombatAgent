@@ -136,6 +136,13 @@ distance, cast times and when a sprint is worth it are measured while you play. 
 **Targeting > Whole Screen** (on by default) looks for targets everywhere on the screen, at any zoom. Monsters
 close by always come first. Off: only within **Max Target Range**.
 
+**Targeting > Cursor Area** (off by default): while the fight key is held, only monsters around the spot you
+point at are attacked, so nothing behind you and nothing across the screen. With none there, the character
+walks to the cursor. This counts for rares, uniques and bosses too. The agent moves the cursor
+to aim, so the spot is kept apart: moving the mouse while it fights moves the area, and when the fight is over
+the cursor goes back to it. **Cursor Area Size** sets the radius (40 is about one pack), **Show Cursor Area**
+draws it on the ground.
+
 **Targeting > Walk Around Walls** (on by default) finds the way to monsters on the screen that stand behind
 walls when nothing is in sight. It only walks there; attacks start once they are in sight. The same path search
 leads around pits on the way to visible monsters.

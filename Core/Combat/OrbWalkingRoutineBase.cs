@@ -139,6 +139,12 @@ namespace CombatAgent.Core.Combat
 
         private void RestoreCursor()
         {
+            // Cursor Area: back to the spot the player points at now (it moves with the hand while fighting).
+            if (Features.Targeting.CursorArea.On)
+            {
+                MoveCursor(Features.Targeting.CursorArea.Spot);
+                return;
+            }
             if (!HumanLikeMouse)
             {
                 MoveCursor(_preTargetMousePosition);
@@ -182,7 +188,7 @@ namespace CombatAgent.Core.Combat
         {
             if (!_guided) return;
             _guided = false;
-            MoveCursor(_preGuideMousePosition);
+            MoveCursor(Features.Targeting.CursorArea.On ? Features.Targeting.CursorArea.Spot : _preGuideMousePosition);
         }
 
         private const long GUIDE_AFTER_MS = 300;

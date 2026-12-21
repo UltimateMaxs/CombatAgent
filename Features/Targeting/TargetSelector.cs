@@ -123,6 +123,7 @@ namespace CombatAgent.Features.Targeting
                 // was materialised three times per tick.
                 _entityScanner.GetEntitiesInRange(_maxTargetDistance, _candidates);
                 if (_wholeScreen) DropOffScreen(playerPos);
+                if (CursorArea.On) DropOutsideCursorArea(playerPos);
 
                 _priorityCalculator.UpdatePriorities(_candidates);
                 _densityAnalyzer.Update(_candidates);
@@ -136,6 +137,30 @@ namespace CombatAgent.Features.Targeting
             {
                 DebugWindow.LogError($"[TargetSelector] Error during update: {ex.Message}");
             }
+        }
+
+        // Settings > Targeting > Cursor Area.
+        private long _cursorAreaLoggedMs;
+
+        private void DropOutsideCursorArea(Vector2 playerPos)
+        {
+            if (!CursorArea.TryGrid(_gameController, out var center)) return;
+            int before = _candidates.Count;
+            _candidates.RemoveAll(e => !CursorArea.Keeps(e, center, playerPos));
+            if (_currentTarget != null && _currentTarget.IsValid && !CursorArea.Keeps(_currentTarget, center, playerPos))
+                HandleTargetLost();
+
+            long now = Environment.TickCount64;
+            if (now - _cursorAreaLoggedMs < 500) return;
+            _cursorAreaLoggedMs = now;
+            CombatAgent.Instance?.Recorder?.Event("cursor_area", new
+            {
+                center = new[] { MathF.Round(center.X), MathF.Round(center.Y) },
+                dist = MathF.Round(Vector2.Distance(playerPos, center), 1),
+                radius = CursorArea.Radius,
+                kept = _candidates.Count,
+                dropped = before - _candidates.Count
+            });
         }
 
         private void DropOffScreen(Vector2 playerPos)

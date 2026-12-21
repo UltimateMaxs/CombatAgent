@@ -148,6 +148,17 @@ public class TargetingSettings
     [Menu("Max Target Range", "Monsters farther away than this (grid units) are not attacked")]
     public RangeNode<float> MaxTargetRange { get; set; } = new(85f, 0f, 200f);
 
+    [Menu("Cursor Area", "While the fight key is held, only monsters around the spot you point at are attacked: nothing behind you, nothing across the screen. With none there, the character walks to the cursor. This counts for rares, uniques and bosses too. Moving the mouse while it fights moves the area")]
+    public ToggleNode CursorArea { get; set; } = new(false);
+
+    [ConditionalDisplay(nameof(CursorArea), true)]
+    [Menu("Cursor Area Size", "Radius of the area in grid units. 40 is about one pack")]
+    public RangeNode<int> CursorAreaRadius { get; set; } = new(40, 15, 120);
+
+    [ConditionalDisplay(nameof(CursorArea), true)]
+    [Menu("Show Cursor Area", "Draws the area on the ground. Faint while the fight key is not held")]
+    public ToggleNode ShowCursorArea { get; set; } = new(true);
+
     [Menu("Walk Around Walls", "With nothing to attack in sight, walk to monsters on the screen that stand behind walls. Attacks start once they are in sight. Off = you steer there yourself")]
     public ToggleNode WalkAroundWalls { get; set; } = new(true);
 

@@ -159,6 +159,7 @@ namespace CombatAgent
                 }
 
                 var isActive = _isToggled || Input.GetKeyState(Settings.PrecisionKey);
+                Features.Targeting.CursorArea.Update(GameController, isActive);
                 if (!isActive)
                 {
                     _activeRoutine?.Stop();
@@ -183,7 +184,10 @@ namespace CombatAgent
             // Before the IsInGame() gate on purpose: that gate is false while the HUD settings
             // window is open, and the shape preview has to draw while a rule is being edited.
             if (GameController?.InGame == true && GameController.Player != null)
+            {
                 _shapePreview?.Render(Graphics);
+                Features.Targeting.CursorArea.Draw(Graphics, GameController);
+            }
 
             // Handlers dereference the player. Publishing out of game meant an NRE per
             // frame, swallowed by the EventBus and logged.

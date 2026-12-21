@@ -206,16 +206,23 @@ namespace CombatAgent.Core.Combat
             if (mouse == null || !mouse.HumanLikeMouse.Value)
             {
                 HumanMouse.Cancel();
+                Features.Targeting.CursorArea.AgentMoved(pos);
                 ExileCore2.Input.SetCursorPos(pos);
                 return;
             }
 
-            HumanMouse.MoveTo(ExileCore2.Input.MousePosition, ExileCore2.Input.SetCursorPos, pos, targetSize,
+            HumanMouse.MoveTo(ExileCore2.Input.MousePosition, SetCursorByAgent, pos, targetSize,
                 mouse.MouseSpeed.Value, mouse.MouseCurve.Value, mouse.MouseOvershoot.Value, mouse.MouseFlick.Value);
         }
 
         // True when a skill may be used at pos. In human-like mode this also waits for the flick
         // to settle, so a skill is never pressed mid-flick.
+        private static void SetCursorByAgent(Vector2 pos)
+        {
+            Features.Targeting.CursorArea.AgentMoved(pos);
+            ExileCore2.Input.SetCursorPos(pos);
+        }
+
         protected static bool IsCursorAt(Vector2 pos, float tolerance)
         {
             var mouse = CombatAgent.Instance?.Settings?.Mouse;
